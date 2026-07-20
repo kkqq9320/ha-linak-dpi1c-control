@@ -1,0 +1,23 @@
+{
+  "domain": "linak_dpi1c",
+  "name": "LINAK DPI1C",
+  "bluetooth": [
+    {
+      "service_uuid": "99fa0001-338a-1024-8a49-009c0215f78a",
+      "connectable": true
+    },
+    {
+      "local_name": "DESKER",
+      "connectable": true
+    }
+  ],
+  "codeowners": ["@kkqq9320"],
+  "config_flow": true,
+  "dependencies": ["bluetooth_adapters"],
+  "documentation": "https://github.com/kkqq9320/ha-linak-dpi1c-control",
+  "integration_type": "device",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/kkqq9320/ha-linak-dpi1c-control/issues",
+  "requirements": [],
+  "version": "0.2.3"
+}

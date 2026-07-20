@@ -1,0 +1,22 @@
+# Publish only the explicit release allowlist.
+/*
+!/.gitignore
+!/README.md
+!/README.ko.md
+!/LICENSE
+!/NOTICE.md
+!/SECURITY.md
+!/custom_components/
+/custom_components/*
+!/custom_components/linak_dpi1c/
+!/custom_components/linak_dpi1c/**
+!/examples/
+!/examples/**
+!/tests/
+!/tests/**
+
+# Never publish generated Python or test-tool caches.
+__pycache__/
+*.pyc
+.ruff_cache/
+.pytest_cache/

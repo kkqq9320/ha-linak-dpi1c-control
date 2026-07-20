@@ -1,0 +1,1213 @@
+import asyncio
+import importlib
+import inspect
+import sys
+import unittest
+from enum import StrEnum
+from types import ModuleType, SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+
+def _install_home_assistant_stubs() -> None:
+    """Install the small import surface needed by the client runtime tests."""
+    bleak = ModuleType("bleak")
+
+    class BleakClient:
+        pass
+
+    bleak.BleakClient = BleakClient
+    bleak_exc = ModuleType("bleak.exc")
+
+    class BleakError(Exception):
+        pass
+
+    bleak_exc.BleakError = BleakError
+
+    connector = ModuleType("bleak_retry_connector")
+
+    async def establish_connection(*args, **kwargs):
+        raise AssertionError("Unexpected real connection attempt")
+
+    connector.establish_connection = establish_connection
+
+    homeassistant = ModuleType("homeassistant")
+    components = ModuleType("homeassistant.components")
+    bluetooth = ModuleType("homeassistant.components.bluetooth")
+    components.bluetooth = bluetooth
+    config_entries = ModuleType("homeassistant.config_entries")
+    config_entries.ConfigEntry = object
+    core = ModuleType("homeassistant.core")
+    core.HomeAssistant = object
+    core.callback = lambda function: function
+    const = ModuleType("homeassistant.const")
+    exceptions = ModuleType("homeassistant.exceptions")
+
+    class HomeAssistantError(Exception):
+        pass
+
+    class ConfigEntryNotReady(HomeAssistantError):
+        pass
+
+    class ServiceValidationError(HomeAssistantError):
+        pass
+
+    exceptions.HomeAssistantError = HomeAssistantError
+    exceptions.ConfigEntryNotReady = ConfigEntryNotReady
+    exceptions.ServiceValidationError = ServiceValidationError
+    helpers = ModuleType("homeassistant.helpers")
+    update_coordinator = ModuleType("homeassistant.helpers.update_coordinator")
+
+    class DataUpdateCoordinator:
+        def __class_getitem__(cls, _item):
+            return cls
+
+        def __init__(
+            self, hass, logger, *, config_entry=None, name=None, update_interval=None
+        ):
+            self.hass = hass
+            self.logger = logger
+            self.config_entry = config_entry
+            self.name = name
+            self.update_interval = update_interval
+            self.data = None
+            self._base_shutdown_complete = False
+            if config_entry is not None:
+                config_entry.async_on_unload(self.async_shutdown)
+
+        async def async_shutdown(self) -> None:
+            self._base_shutdown_complete = True
+
+        def async_set_updated_data(self, data) -> None:
+            self.data = data
+
+    class UpdateFailed(Exception):
+        pass
+
+    update_coordinator.DataUpdateCoordinator = DataUpdateCoordinator
+    update_coordinator.UpdateFailed = UpdateFailed
+    helpers.update_coordinator = update_coordinator
+
+    class Platform(StrEnum):
+        BINARY_SENSOR = "binary_sensor"
+        BUTTON = "button"
+        NUMBER = "number"
+        SELECT = "select"
+        SENSOR = "sensor"
+        SWITCH = "switch"
+        TEXT = "text"
+
+    const.Platform = Platform
+    homeassistant.components = components
+    homeassistant.config_entries = config_entries
+    homeassistant.exceptions = exceptions
+    homeassistant.helpers = helpers
+
+    sys.modules.update(
+        {
+            "bleak": bleak,
+            "bleak.exc": bleak_exc,
+            "bleak_retry_connector": connector,
+            "homeassistant": homeassistant,
+            "homeassistant.components": components,
+            "homeassistant.components.bluetooth": bluetooth,
+            "homeassistant.config_entries": config_entries,
+            "homeassistant.core": core,
+            "homeassistant.const": const,
+            "homeassistant.exceptions": exceptions,
+            "homeassistant.helpers": helpers,
+            "homeassistant.helpers.update_coordinator": update_coordinator,
+        }
+    )
+
+
+_install_home_assistant_stubs()
+client_module = importlib.import_module("custom_components.linak_dpi1c.client")
+integration_module = importlib.import_module("custom_components.linak_dpi1c")
+coordinator_module = importlib.import_module(
+    "custom_components.linak_dpi1c.coordinator"
+)
+
+ConfigEntryNotReady = sys.modules["homeassistant.exceptions"].ConfigEntryNotReady
+HomeAssistantError = sys.modules["homeassistant.exceptions"].HomeAssistantError
+
+SENSITIVE_DIAGNOSTIC_CANARY = "secret-proxy-name [2001:db8::1] /org/bluez/hci0"
+
+
+class _FakeHass:
+    def async_create_task(self, coroutine):
+        return asyncio.create_task(coroutine)
+
+
+class _FakeEntry:
+    def __init__(self) -> None:
+        self.data = {
+            "address": "02:00:00:00:AA:01",
+            "device_name": "Desk",
+        }
+        self.runtime_data = None
+        self.unload_callbacks = []
+
+    def async_on_unload(self, callback):
+        self.unload_callbacks.append(callback)
+        return callback
+
+
+class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    def _client(self):
+        client = client_module.LinakDpi1cClient(
+            _FakeHass(),
+            "02:00:00:00:AA:01",
+            "Desk",
+        )
+        client.data.height_cm = 80.0
+        client.data.speed = 0.0
+        client.data.moving = True
+        client.data.target_height_cm = 100.0
+        client._write_move = AsyncMock()
+        client._write_ctrl = AsyncMock()
+        client._publish = Mock()
+        return client
+
+    def test_move_command_interval_matches_desk_connect_capture(self) -> None:
+        self.assertEqual(client_module.MOVE_COMMAND_INTERVAL, 0.05)
+
+    def test_client_errors_are_home_assistant_errors(self) -> None:
+        self.assertTrue(issubclass(client_module.LinakDpi1cError, HomeAssistantError))
+
+    async def test_refresh_does_not_expose_backend_error_details(self) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(
+            is_connected=True,
+            read_gatt_char=AsyncMock(
+                side_effect=client_module.BleakError(SENSITIVE_DIAGNOSTIC_CANARY)
+            ),
+        )
+
+        with self.assertRaises(client_module.LinakDpi1cError) as raised:
+            await client.async_refresh()
+
+        self.assertEqual(
+            "Failed to read desk status over Bluetooth",
+            str(raised.exception),
+        )
+        self.assertNotIn(SENSITIVE_DIAGNOSTIC_CANARY, str(raised.exception))
+        self.assertIsNone(raised.exception.__cause__)
+
+    async def test_refresh_rejects_malformed_status_with_generic_error(self) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(
+            is_connected=True,
+            read_gatt_char=AsyncMock(return_value=b"\x00"),
+        )
+
+        with self.assertRaises(client_module.LinakDpi1cError) as raised:
+            await client.async_refresh()
+
+        self.assertEqual(
+            "Desk returned an invalid status payload",
+            str(raised.exception),
+        )
+        self.assertIsNone(raised.exception.__cause__)
+        client._publish.assert_not_called()
+
+    async def test_connection_does_not_expose_backend_error_details(self) -> None:
+        client = self._client()
+        client._async_ble_device = AsyncMock(return_value=object())
+        client._async_disconnect_client = AsyncMock()
+
+        with (
+            patch.object(
+                client_module,
+                "establish_connection",
+                new=AsyncMock(
+                    side_effect=client_module.BleakError(SENSITIVE_DIAGNOSTIC_CANARY)
+                ),
+            ),
+            self.assertRaises(client_module.LinakDpi1cError) as raised,
+        ):
+            await client._async_client()
+
+        self.assertEqual(
+            "Failed to initialize authenticated LINAK DPI1C Bluetooth session",
+            str(raised.exception),
+        )
+        self.assertNotIn(SENSITIVE_DIAGNOSTIC_CANARY, str(raised.exception))
+        self.assertIsNone(raised.exception.__cause__)
+
+    async def test_write_does_not_expose_backend_error_details(self) -> None:
+        client = self._client()
+        bleak_client = SimpleNamespace(
+            write_gatt_char=AsyncMock(
+                side_effect=client_module.BleakError(SENSITIVE_DIAGNOSTIC_CANARY)
+            )
+        )
+
+        with self.assertRaises(client_module.LinakDpi1cError) as raised:
+            await client._write_with_client(
+                bleak_client,
+                client_module.CONFIG_CHAR_UUID,
+                b"\x00",
+            )
+
+        self.assertEqual("Failed to write BLE command", str(raised.exception))
+        self.assertNotIn(SENSITIVE_DIAGNOSTIC_CANARY, str(raised.exception))
+        self.assertIsNone(raised.exception.__cause__)
+
+    async def test_disconnect_does_not_log_backend_error_details(self) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(
+            disconnect=AsyncMock(
+                side_effect=client_module.BleakError(SENSITIVE_DIAGNOSTIC_CANARY)
+            )
+        )
+
+        with self.assertLogs(client_module._LOGGER, level="DEBUG") as captured:
+            await client._async_disconnect_client()
+
+        logs = "\n".join(captured.output)
+        self.assertIn("Error while disconnecting LINAK DPI1C", logs)
+        self.assertNotIn(SENSITIVE_DIAGNOSTIC_CANARY, logs)
+        self.assertNotIn("2001:db8::1", logs)
+        self.assertNotIn("/org/bluez/hci0", logs)
+
+    async def test_unavailable_path_does_not_request_or_log_raw_diagnostics(
+        self,
+    ) -> None:
+        client = self._client()
+        client._async_ble_device = AsyncMock(return_value=None)
+        reachability_diagnostics = Mock(return_value=SENSITIVE_DIAGNOSTIC_CANARY)
+
+        with (
+            patch.object(
+                client_module,
+                "BluetoothReachabilityIntent",
+                SimpleNamespace(CONNECTION=object()),
+                create=True,
+            ),
+            patch.object(
+                client_module.bluetooth,
+                "async_address_reachability_diagnostics",
+                reachability_diagnostics,
+                create=True,
+            ),
+            self.assertLogs(client_module._LOGGER, level="DEBUG") as captured,
+            self.assertRaises(client_module.LinakDpi1cError),
+        ):
+            await client._async_client()
+
+        reachability_diagnostics.assert_not_called()
+        logs = "\n".join(captured.output)
+        self.assertNotIn(SENSITIVE_DIAGNOSTIC_CANARY, logs)
+        self.assertNotIn("2001:db8::1", logs)
+        self.assertNotIn("/org/bluez/hci0", logs)
+
+    async def test_move_to_height_surfaces_initial_write_failure(self) -> None:
+        client = self._client()
+        client.data.target_height_cm = 80.0
+        client._client = SimpleNamespace(
+            is_connected=True,
+            write_gatt_char=AsyncMock(
+                side_effect=client_module.BleakError(SENSITIVE_DIAGNOSTIC_CANARY)
+            ),
+        )
+
+        try:
+            with self.assertRaisesRegex(
+                HomeAssistantError,
+                "^Failed to write BLE command$",
+            ):
+                await client.async_move_to_height(100.0)
+        finally:
+            await client._async_cancel_move_task()
+
+        self.assertIsNone(client._move_task)
+        self.assertEqual(client.data.target_height_cm, 80.0)
+
+    async def test_apply_measured_height_uses_measurement_raw_snapshot(self) -> None:
+        client = self._client()
+        client.data.moving = False
+        client.data.raw_height = 2000
+        client._write_config = AsyncMock()
+
+        await client.async_set_measured_height(85.0)
+        client.data.raw_height = 3000
+        await client.async_apply_measured_height()
+
+        self.assertEqual(getattr(client.data, "measured_raw_height", None), 2000)
+        client._write_config.assert_awaited_once_with(
+            client_module.command_set_current_height(65.0)
+        )
+        self.assertEqual(client.data.height_base_cm, 65.0)
+
+    async def test_target_waits_for_calibration_base_update(self) -> None:
+        client = self._client()
+        client.data.moving = False
+        client.data.raw_height = 2000
+        calibration_write_started = asyncio.Event()
+        allow_calibration_write = asyncio.Event()
+        written_commands = []
+        spawned_move_tasks = []
+
+        async def write_gatt_char(characteristic, payload, **_kwargs) -> None:
+            if characteristic == client_module.CONFIG_CHAR_UUID:
+                calibration_write_started.set()
+                await allow_calibration_write.wait()
+            written_commands.append((characteristic, payload))
+
+        def create_dormant_move_task(coroutine):
+            coroutine.close()
+            task = asyncio.create_task(asyncio.Event().wait())
+            spawned_move_tasks.append(task)
+            return task
+
+        client._client = SimpleNamespace(
+            is_connected=True,
+            write_gatt_char=AsyncMock(side_effect=write_gatt_char),
+        )
+        client.hass.async_create_task = create_dormant_move_task
+        await client.async_set_measured_height(85.0)
+
+        apply_calibration = asyncio.create_task(client.async_apply_measured_height())
+        await calibration_write_started.wait()
+        move_to_target = asyncio.create_task(client.async_move_to_height(100.0))
+        await asyncio.sleep(0)
+        allow_calibration_write.set()
+        await asyncio.gather(apply_calibration, move_to_target)
+
+        for task in spawned_move_tasks:
+            task.cancel()
+        await asyncio.gather(*spawned_move_tasks, return_exceptions=True)
+
+        move_payloads = [
+            payload
+            for characteristic, payload in written_commands
+            if characteristic == client_module.MOVE_CHAR_UUID
+        ]
+        self.assertNotIn(
+            client_module.command_target_height(100.0, client_module.BASE_HEIGHT_CM),
+            move_payloads,
+        )
+        self.assertIn(
+            client_module.command_target_height(100.0, 65.0),
+            move_payloads,
+        )
+
+    async def test_new_measurement_waits_for_inflight_calibration_apply(self) -> None:
+        client = self._client()
+        client.data.moving = False
+        client.data.raw_height = 2000
+        calibration_write_started = asyncio.Event()
+        allow_calibration_write = asyncio.Event()
+
+        async def write_gatt_char(*_args, **_kwargs) -> None:
+            calibration_write_started.set()
+            await allow_calibration_write.wait()
+
+        client._client = SimpleNamespace(
+            is_connected=True,
+            write_gatt_char=AsyncMock(side_effect=write_gatt_char),
+        )
+        await client.async_set_measured_height(85.0)
+
+        apply_calibration = asyncio.create_task(client.async_apply_measured_height())
+        await calibration_write_started.wait()
+        set_next_measurement = asyncio.create_task(
+            client.async_set_measured_height(90.0)
+        )
+        await asyncio.sleep(0)
+        setter_waited_for_apply = not set_next_measurement.done()
+        allow_calibration_write.set()
+        await asyncio.gather(apply_calibration, set_next_measurement)
+
+        self.assertTrue(setter_waited_for_apply)
+        self.assertEqual(client.data.height_base_cm, 65.0)
+        self.assertEqual(client.data.measured_height_cm, 90.0)
+
+    async def test_apply_measured_height_rejects_active_movement(self) -> None:
+        client = self._client()
+        client.data.moving = False
+        client.data.raw_height = 2000
+        client._write_config = AsyncMock()
+        await client.async_set_measured_height(85.0)
+        client.data.moving = True
+        client._move_task = asyncio.create_task(asyncio.Event().wait())
+
+        try:
+            with self.assertRaisesRegex(HomeAssistantError, "moving"):
+                await client.async_apply_measured_height()
+        finally:
+            await client._async_cancel_move_task()
+
+        client._write_config.assert_not_awaited()
+
+    async def test_save_preset_uses_same_raw_value_for_command_and_cache(self) -> None:
+        client = self._client()
+        client.data.moving = False
+        client.data.raw_height = 2000
+        calibration_write_started = asyncio.Event()
+        allow_calibration_write = asyncio.Event()
+        written_commands = []
+        calibration_command = client_module.command_set_current_height(65.0)
+
+        async def write_gatt_char(characteristic, payload, **_kwargs) -> None:
+            if payload == calibration_command:
+                calibration_write_started.set()
+                await allow_calibration_write.wait()
+            written_commands.append((characteristic, payload))
+
+        client._client = SimpleNamespace(
+            is_connected=True,
+            write_gatt_char=AsyncMock(side_effect=write_gatt_char),
+        )
+        await client.async_set_measured_height(85.0)
+
+        apply_calibration = asyncio.create_task(client.async_apply_measured_height())
+        await calibration_write_started.wait()
+        save_preset = asyncio.create_task(client.async_save_preset(0))
+        await asyncio.sleep(0)
+        allow_calibration_write.set()
+        await asyncio.gather(apply_calibration, save_preset)
+
+        save_payload = next(
+            payload
+            for characteristic, payload in written_commands
+            if characteristic == client_module.CONFIG_CHAR_UUID
+            and payload != calibration_command
+        )
+        raw_sent = int.from_bytes(save_payload[-2:], "little")
+        self.assertEqual(raw_sent, client.data.preset_raw_heights[0])
+        self.assertEqual(
+            save_payload,
+            client_module.command_save_preset(0, 85.0, 65.0),
+        )
+
+    async def test_move_up_resolves_maximum_after_base_change(self) -> None:
+        client = self._client()
+        client.data.moving = False
+        written_commands = []
+        spawned_move_tasks = []
+
+        async def write_gatt_char(characteristic, payload, **_kwargs) -> None:
+            written_commands.append((characteristic, payload))
+
+        def create_dormant_move_task(coroutine):
+            coroutine.close()
+            task = asyncio.create_task(asyncio.Event().wait())
+            spawned_move_tasks.append(task)
+            return task
+
+        client._client = SimpleNamespace(
+            is_connected=True,
+            write_gatt_char=AsyncMock(side_effect=write_gatt_char),
+        )
+        client.hass.async_create_task = create_dormant_move_task
+        await client._movement_lock.acquire()
+        move_up = asyncio.create_task(client.async_move_up())
+        await asyncio.sleep(0)
+        client._set_height_base(65.0)
+        client._movement_lock.release()
+        await move_up
+
+        for task in spawned_move_tasks:
+            task.cancel()
+        await asyncio.gather(*spawned_move_tasks, return_exceptions=True)
+
+        move_payloads = [
+            payload
+            for characteristic, payload in written_commands
+            if characteristic == client_module.MOVE_CHAR_UUID
+        ]
+        self.assertIn(
+            client_module.command_target_height(130.0, 65.0),
+            move_payloads,
+        )
+
+    async def test_move_to_preset_resolves_height_after_base_change(self) -> None:
+        client = self._client()
+        client.data.moving = False
+        client.data.preset_raw_heights[0] = 2000
+        client.data.preset_heights[0] = 80.0
+        written_commands = []
+        spawned_move_tasks = []
+
+        async def write_gatt_char(characteristic, payload, **_kwargs) -> None:
+            written_commands.append((characteristic, payload))
+
+        def create_dormant_move_task(coroutine):
+            coroutine.close()
+            task = asyncio.create_task(asyncio.Event().wait())
+            spawned_move_tasks.append(task)
+            return task
+
+        client._client = SimpleNamespace(
+            is_connected=True,
+            write_gatt_char=AsyncMock(side_effect=write_gatt_char),
+        )
+        client.hass.async_create_task = create_dormant_move_task
+        await client._movement_lock.acquire()
+        move_to_preset = asyncio.create_task(client.async_move_to_preset(0))
+        await asyncio.sleep(0)
+        client._set_height_base(65.0)
+        client._movement_lock.release()
+        await move_to_preset
+
+        for task in spawned_move_tasks:
+            task.cancel()
+        await asyncio.gather(*spawned_move_tasks, return_exceptions=True)
+
+        move_payloads = [
+            payload
+            for characteristic, payload in written_commands
+            if characteristic == client_module.MOVE_CHAR_UUID
+        ]
+        self.assertIn(
+            client_module.command_target_height(85.0, 65.0),
+            move_payloads,
+        )
+
+    async def test_measured_height_requires_known_raw_height(self) -> None:
+        client = self._client()
+        client.data.raw_height = None
+
+        with self.assertRaisesRegex(HomeAssistantError, "raw height is unknown"):
+            await client.async_set_measured_height(85.0)
+
+    async def test_release_wins_over_refresh_waiting_for_operation_lock(self) -> None:
+        client = self._client()
+        client._async_client = AsyncMock(
+            side_effect=AssertionError("refresh reconnected after release")
+        )
+        await client._operation_lock.acquire()
+        refresh_task = asyncio.create_task(client.async_refresh())
+        await asyncio.sleep(0)
+        release_task = asyncio.create_task(client.async_release_connection())
+        await asyncio.sleep(0)
+        client._operation_lock.release()
+
+        with self.assertRaisesRegex(HomeAssistantError, "disabled"):
+            await refresh_task
+        await release_task
+
+        client._async_client.assert_not_awaited()
+
+    async def test_retarget_rechecks_physical_override_after_restart_delay(
+        self,
+    ) -> None:
+        client = self._client()
+        ble_client = SimpleNamespace(
+            is_connected=True,
+            write_gatt_char=AsyncMock(),
+            disconnect=AsyncMock(),
+        )
+        client._client = ble_client
+        real_sleep = asyncio.sleep
+        client._move_task = asyncio.create_task(asyncio.Event().wait())
+
+        async def change_to_opposing_motion(delay: float) -> None:
+            if delay == 2.0:
+                client.data.speed = -1.0
+            await real_sleep(0)
+
+        try:
+            with (
+                patch.object(
+                    client_module.asyncio, "sleep", new=change_to_opposing_motion
+                ),
+                self.assertLogs(client_module._LOGGER, level="WARNING"),
+            ):
+                await client.async_move_to_height(110.0)
+        finally:
+            await client._async_cancel_move_task()
+
+        client._write_move.assert_awaited_once_with(client_module.command_heartbeat())
+        self.assertEqual(client.data.target_height_cm, 80.0)
+
+    async def test_only_latest_target_writes_during_retarget_setup(self) -> None:
+        client = self._client()
+        ble_client = SimpleNamespace(
+            is_connected=True,
+            write_gatt_char=AsyncMock(),
+            disconnect=AsyncMock(),
+        )
+        client._client = ble_client
+        client.data.speed = 1.0
+        real_sleep = asyncio.sleep
+        restart_delay_started = asyncio.Event()
+        allow_restart = asyncio.Event()
+        spawned_move_tasks = []
+
+        async def controlled_sleep(delay: float) -> None:
+            if delay == 2.0:
+                restart_delay_started.set()
+                await allow_restart.wait()
+                return
+            await real_sleep(0)
+
+        def create_dormant_move_task(coroutine):
+            coroutine.close()
+            task = asyncio.create_task(asyncio.Event().wait())
+            spawned_move_tasks.append(task)
+            return task
+
+        client.hass.async_create_task = create_dormant_move_task
+        client._move_task = asyncio.create_task(asyncio.Event().wait())
+        spawned_move_tasks.append(client._move_task)
+
+        with patch.object(client_module.asyncio, "sleep", new=controlled_sleep):
+            first_target = asyncio.create_task(client.async_move_to_height(110.0))
+            await asyncio.wait_for(restart_delay_started.wait(), timeout=0.5)
+            second_target = asyncio.create_task(client.async_move_to_height(100.0))
+            latest_target = asyncio.create_task(client.async_move_to_height(70.0))
+            await real_sleep(0)
+            latest_waited_for_first = not latest_target.done()
+            allow_restart.set()
+            await asyncio.gather(first_target, second_target, latest_target)
+
+        for task in spawned_move_tasks:
+            task.cancel()
+        await asyncio.gather(*spawned_move_tasks, return_exceptions=True)
+
+        self.assertTrue(latest_waited_for_first)
+        written_payloads = [call.args[0] for call in client._write_move.await_args_list]
+        written_payloads.extend(
+            call.args[1] for call in ble_client.write_gatt_char.await_args_list
+        )
+        self.assertNotIn(
+            client_module.command_target_height(110.0, client._height_base_cm),
+            written_payloads,
+        )
+        self.assertNotIn(
+            client_module.command_target_height(100.0, client._height_base_cm),
+            written_payloads,
+        )
+        self.assertIn(
+            client_module.command_target_height(70.0, client._height_base_cm),
+            written_payloads,
+        )
+
+    async def test_superseded_target_does_not_write_after_waiting_for_operation_lock(
+        self,
+    ) -> None:
+        client = self._client()
+        ble_client = SimpleNamespace(
+            is_connected=True,
+            write_gatt_char=AsyncMock(),
+            disconnect=AsyncMock(),
+        )
+        client._client = ble_client
+        del client._write_move
+        spawned_move_tasks = []
+
+        def create_dormant_move_task(coroutine):
+            coroutine.close()
+            task = asyncio.create_task(asyncio.Event().wait())
+            spawned_move_tasks.append(task)
+            return task
+
+        client.hass.async_create_task = create_dormant_move_task
+        await client._operation_lock.acquire()
+
+        with patch.object(client_module, "MOVE_RESTART_DELAY", 0.0):
+            old_target = asyncio.create_task(client.async_move_to_height(110.0))
+            await asyncio.sleep(0)
+            latest_target = asyncio.create_task(client.async_move_to_height(90.0))
+            await asyncio.sleep(0)
+            client._operation_lock.release()
+            await asyncio.gather(old_target, latest_target)
+
+        for task in spawned_move_tasks:
+            task.cancel()
+        await asyncio.gather(*spawned_move_tasks, return_exceptions=True)
+
+        written_payloads = [
+            call.args[1] for call in ble_client.write_gatt_char.await_args_list
+        ]
+        self.assertNotIn(
+            client_module.command_target_height(110.0, client._height_base_cm),
+            written_payloads,
+        )
+        self.assertIn(
+            client_module.command_target_height(90.0, client._height_base_cm),
+            written_payloads,
+        )
+
+    async def test_failed_compensating_stop_keeps_restart_handshake_pending(
+        self,
+    ) -> None:
+        client = self._client()
+        setup_interrupt = asyncio.Event()
+        write_count = 0
+
+        async def write_then_fail_stop(*_args, **_kwargs) -> None:
+            nonlocal write_count
+            write_count += 1
+            if write_count == 1:
+                setup_interrupt.set()
+                return
+            raise client_module.BleakError("stop failed")
+
+        client._client = SimpleNamespace(
+            is_connected=True,
+            write_gatt_char=AsyncMock(side_effect=write_then_fail_stop),
+        )
+
+        with self.assertRaisesRegex(
+            HomeAssistantError,
+            "^Failed to write BLE command$",
+        ):
+            await client._async_write_setup_target(
+                client_module.command_target_height(110.0, client._height_base_cm),
+                client._move_request_generation,
+                setup_interrupt,
+            )
+
+        self.assertTrue(client._move_restart_required)
+        self.assertTrue(client._move_restart_handshake_required)
+
+    async def test_latest_target_inherits_restart_handshake_during_task_cleanup(
+        self,
+    ) -> None:
+        client = self._client()
+        ble_client = SimpleNamespace(
+            is_connected=True,
+            write_gatt_char=AsyncMock(),
+            disconnect=AsyncMock(),
+        )
+        client._client = ble_client
+        cleanup_started = asyncio.Event()
+        allow_cleanup = asyncio.Event()
+        spawned_move_tasks = []
+
+        async def slow_move_cleanup() -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleanup_started.set()
+                await allow_cleanup.wait()
+
+        def create_dormant_move_task(coroutine):
+            coroutine.close()
+            task = asyncio.create_task(asyncio.Event().wait())
+            spawned_move_tasks.append(task)
+            return task
+
+        client.hass.async_create_task = create_dormant_move_task
+        client._move_task = asyncio.create_task(slow_move_cleanup())
+        spawned_move_tasks.append(client._move_task)
+        await asyncio.sleep(0)
+
+        with patch.object(client_module, "MOVE_RESTART_DELAY", 0.0):
+            old_target = asyncio.create_task(client.async_move_to_height(110.0))
+            await cleanup_started.wait()
+            latest_target = asyncio.create_task(client.async_move_to_height(90.0))
+            await asyncio.sleep(0)
+            allow_cleanup.set()
+            await asyncio.gather(old_target, latest_target)
+
+        for task in spawned_move_tasks:
+            task.cancel()
+        await asyncio.gather(*spawned_move_tasks, return_exceptions=True)
+
+        written_payloads = [call.args[0] for call in client._write_move.await_args_list]
+        written_payloads.extend(
+            call.args[1] for call in ble_client.write_gatt_char.await_args_list
+        )
+        self.assertIn(client_module.command_heartbeat(), written_payloads)
+        self.assertIn(
+            client_module.command_target_height(90.0, client._height_base_cm),
+            written_payloads,
+        )
+
+    async def test_resume_queued_after_release_wins_connection_order(self) -> None:
+        client = self._client()
+        client.async_refresh = AsyncMock(return_value=client.data)
+        await client._movement_lock.acquire()
+
+        release = asyncio.create_task(client.async_release_connection())
+        await asyncio.sleep(0)
+        resume = asyncio.create_task(client.async_resume_connection())
+        await asyncio.sleep(0)
+        resume_waited_for_release = not resume.done()
+        client._movement_lock.release()
+        await asyncio.gather(release, resume)
+
+        self.assertTrue(resume_waited_for_release)
+        self.assertFalse(client.released)
+
+    async def test_release_during_retarget_cancels_the_new_move_loop(self) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(is_connected=True, disconnect=AsyncMock())
+        real_sleep = asyncio.sleep
+        restart_delay_started = asyncio.Event()
+        allow_restart = asyncio.Event()
+        spawned_move_tasks = []
+
+        async def controlled_sleep(delay: float) -> None:
+            if delay == 2.0:
+                restart_delay_started.set()
+                await allow_restart.wait()
+                return
+            await real_sleep(0)
+
+        def create_dormant_move_task(coroutine):
+            coroutine.close()
+            task = asyncio.create_task(asyncio.Event().wait())
+            spawned_move_tasks.append(task)
+            return task
+
+        client.hass.async_create_task = create_dormant_move_task
+        client._move_task = asyncio.create_task(asyncio.Event().wait())
+        spawned_move_tasks.append(client._move_task)
+
+        with patch.object(client_module.asyncio, "sleep", new=controlled_sleep):
+            target_change = asyncio.create_task(client.async_move_to_height(110.0))
+            await asyncio.wait_for(restart_delay_started.wait(), timeout=0.5)
+            release = asyncio.create_task(client.async_release_connection())
+            try:
+                await asyncio.wait_for(asyncio.shield(release), timeout=0.5)
+                release_interrupted_delay = True
+            except TimeoutError:
+                release_interrupted_delay = False
+            allow_restart.set()
+            await asyncio.gather(target_change, release)
+
+        for task in spawned_move_tasks:
+            task.cancel()
+        await asyncio.gather(*spawned_move_tasks, return_exceptions=True)
+
+        self.assertTrue(client.released)
+        self.assertIsNone(client._move_task)
+        self.assertTrue(release_interrupted_delay)
+        self.assertEqual(
+            [call.args[0] for call in client._write_move.await_args_list],
+            [client_module.command_heartbeat()],
+        )
+
+    async def test_stop_during_retarget_prevents_stale_target_write(self) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(is_connected=True, disconnect=AsyncMock())
+        real_sleep = asyncio.sleep
+        restart_delay_started = asyncio.Event()
+        allow_restart = asyncio.Event()
+        spawned_move_tasks = []
+
+        async def controlled_sleep(delay: float) -> None:
+            if delay == 2.0:
+                restart_delay_started.set()
+                await allow_restart.wait()
+                return
+            await real_sleep(0)
+
+        def create_dormant_move_task(coroutine):
+            coroutine.close()
+            task = asyncio.create_task(asyncio.Event().wait())
+            spawned_move_tasks.append(task)
+            return task
+
+        client.hass.async_create_task = create_dormant_move_task
+        client._move_task = asyncio.create_task(asyncio.Event().wait())
+        spawned_move_tasks.append(client._move_task)
+
+        with patch.object(client_module.asyncio, "sleep", new=controlled_sleep):
+            target_change = asyncio.create_task(client.async_move_to_height(110.0))
+            await asyncio.wait_for(restart_delay_started.wait(), timeout=0.5)
+            stop = asyncio.create_task(client.async_stop())
+            try:
+                await asyncio.wait_for(asyncio.shield(stop), timeout=0.5)
+                stop_interrupted_delay = True
+            except TimeoutError:
+                stop_interrupted_delay = False
+            allow_restart.set()
+            await asyncio.gather(target_change, stop)
+
+        for task in spawned_move_tasks:
+            task.cancel()
+        await asyncio.gather(*spawned_move_tasks, return_exceptions=True)
+
+        self.assertTrue(stop_interrupted_delay)
+        written_payloads = [call.args[0] for call in client._write_move.await_args_list]
+        self.assertNotIn(
+            client_module.command_target_height(110.0, client._height_base_cm),
+            written_payloads,
+        )
+
+    async def test_stalled_move_sends_stop_and_heartbeat(self) -> None:
+        client = self._client()
+
+        with (
+            patch.object(client_module, "monotonic", side_effect=[0.0, 0.0, 4.0]),
+            patch.object(client_module.asyncio, "sleep", new=AsyncMock()),
+        ):
+            with self.assertLogs(client_module._LOGGER, level="WARNING"):
+                await client._async_move_loop(100.0)
+
+        client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
+        self.assertEqual(
+            client._write_move.await_args_list[-1].args[0],
+            client_module.command_heartbeat(),
+        )
+        self.assertFalse(client.data.moving)
+        self.assertEqual(client.data.target_height_cm, 80.0)
+
+    async def test_move_duration_limit_stops_even_when_stall_timer_has_not_elapsed(
+        self,
+    ) -> None:
+        client = self._client()
+
+        with (
+            patch.object(client_module, "MOVE_MAX_DURATION", 5.0),
+            patch.object(client_module, "MOVE_STALL_TIMEOUT", 100.0),
+            patch.object(client_module, "monotonic", side_effect=[0.0, 0.0, 6.0]),
+            patch.object(client_module.asyncio, "sleep", new=AsyncMock()),
+        ):
+            with self.assertLogs(client_module._LOGGER, level="WARNING"):
+                await client._async_move_loop(100.0)
+
+        client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
+        self.assertFalse(client.data.moving)
+
+    async def test_movement_write_failure_is_consumed_and_updates_state(self) -> None:
+        client = self._client()
+        client._write_move.side_effect = client_module.LinakDpi1cError("write failed")
+
+        with (
+            patch.object(client_module, "monotonic", side_effect=[0.0, 0.0]),
+            self.assertLogs(client_module._LOGGER, level="ERROR"),
+        ):
+            await client._async_move_loop(100.0)
+
+        self.assertFalse(client.data.moving)
+        self.assertEqual(client.data.direction, "stopped")
+        self.assertEqual(client.data.target_height_cm, 80.0)
+
+    async def test_cancel_move_task_waits_for_task_cleanup(self) -> None:
+        client = self._client()
+        cleanup_finished = asyncio.Event()
+
+        async def move_forever() -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleanup_finished.set()
+
+        client._move_task = asyncio.create_task(move_forever())
+        await asyncio.sleep(0)
+
+        await client._async_cancel_move_task()
+
+        self.assertTrue(cleanup_finished.is_set())
+        self.assertIsNone(client._move_task)
+
+    async def test_released_refresh_reports_unavailable(self) -> None:
+        client = self._client()
+        client._released = True
+
+        with self.assertRaisesRegex(client_module.LinakDpi1cError, "disabled"):
+            await client.async_refresh()
+
+    async def test_stopped_notification_does_not_replace_active_target(self) -> None:
+        client = self._client()
+        client._move_task = asyncio.create_task(asyncio.Event().wait())
+
+        client._handle_status(bytes.fromhex("d0070000"))
+
+        self.assertEqual(client.data.target_height_cm, 100.0)
+        await client._async_cancel_move_task()
+
+    def test_malformed_callbacks_preserve_state_and_rate_limit_warning(self) -> None:
+        client = self._client()
+        client._set_height_base(65.0)
+        client.data.height_cm = 85.0
+        client.data.raw_height = 2000
+        client.data.name = "Desk"
+        invalid_base = bytes((0x01, 0x03, 0x01)) + (25001).to_bytes(2, "little")
+
+        with (
+            patch.object(client_module, "monotonic", side_effect=(100.0, 120.0, 160.0)),
+            patch.object(client_module._LOGGER, "warning") as warning,
+        ):
+            client._status_callback(None, bytearray(b"\x00"))
+            client._config_callback(None, bytearray(invalid_base))
+            client._status_callback(None, bytearray(b"\x00"))
+
+        self.assertEqual(client.data.height_cm, 85.0)
+        self.assertEqual(client.data.raw_height, 2000)
+        self.assertEqual(client.data.height_base_cm, 65.0)
+        self.assertEqual(client.data.name, "Desk")
+        client._publish.assert_not_called()
+        self.assertEqual(warning.call_count, 2)
+        warning.assert_called_with(
+            "Ignored malformed LINAK DPI1C Bluetooth notification"
+        )
+
+    async def test_ble_cache_miss_runs_single_active_scan(self) -> None:
+        client = self._client()
+        device = object()
+        service_info = SimpleNamespace(device=device)
+        request_active_scan = AsyncMock()
+        process_advertisements = AsyncMock(return_value=service_info)
+
+        with (
+            patch.object(
+                client_module.bluetooth,
+                "async_ble_device_from_address",
+                return_value=None,
+                create=True,
+            ),
+            patch.object(
+                client_module.bluetooth,
+                "async_request_active_scan",
+                request_active_scan,
+                create=True,
+            ),
+            patch.object(
+                client_module.bluetooth,
+                "async_process_advertisements",
+                process_advertisements,
+                create=True,
+            ),
+            patch.object(
+                client_module,
+                "BluetoothScanningMode",
+                SimpleNamespace(ACTIVE="active"),
+            ),
+        ):
+            result = await client._async_ble_device()
+
+        self.assertIs(result, device)
+        request_active_scan.assert_not_awaited()
+        process_advertisements.assert_awaited_once()
+
+
+class LinakDpi1cCoordinatorRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    def test_coordinator_constructor_accepts_config_entry(self) -> None:
+        parameters = list(
+            inspect.signature(
+                coordinator_module.LinakDpi1cCoordinator.__init__
+            ).parameters
+        )
+
+        self.assertEqual(parameters, ["self", "hass", "entry", "client"])
+
+    async def test_shutdown_stops_coordinator_before_disconnecting_client(self) -> None:
+        entry = _FakeEntry()
+        client = SimpleNamespace(
+            address="02:00:00:00:AA:01",
+            device_name="Desk",
+            _data_callback=None,
+        )
+        coordinator = coordinator_module.LinakDpi1cCoordinator(
+            _FakeHass(), entry, client
+        )
+
+        async def disconnect() -> None:
+            self.assertTrue(coordinator._base_shutdown_complete)
+
+        client.async_disconnect = AsyncMock(side_effect=disconnect)
+
+        await coordinator.async_shutdown()
+
+        self.assertEqual(entry.unload_callbacks, [coordinator.async_shutdown])
+        client.async_disconnect.assert_awaited_once()
+
+
+class IntegrationSetupRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_first_refresh_failure_passes_entry_and_skips_platforms(self) -> None:
+        constructed_with_entry = None
+
+        class FakeCoordinator:
+            def __init__(self, hass, *args) -> None:
+                nonlocal constructed_with_entry
+                if len(args) == 2:
+                    constructed_with_entry, _client = args
+                else:
+                    constructed_with_entry = None
+
+            async def async_shutdown(self) -> None:
+                pass
+
+            async def async_config_entry_first_refresh(self) -> None:
+                raise RuntimeError("refresh failed")
+
+        fake_coordinator_module = ModuleType(
+            "custom_components.linak_dpi1c.coordinator"
+        )
+        fake_coordinator_module.LinakDpi1cCoordinator = FakeCoordinator
+        entry = _FakeEntry()
+        forward_setups = AsyncMock()
+        hass = SimpleNamespace(
+            config_entries=SimpleNamespace(async_forward_entry_setups=forward_setups)
+        )
+
+        with (
+            patch.object(
+                client_module, "LinakDpi1cClient", Mock(return_value=object())
+            ),
+            patch.dict(
+                sys.modules,
+                {"custom_components.linak_dpi1c.coordinator": fake_coordinator_module},
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "refresh failed"):
+                await integration_module.async_setup_entry(hass, entry)
+
+        self.assertIs(constructed_with_entry, entry)
+        forward_setups.assert_not_awaited()
+
+    async def test_first_refresh_timeout_raises_not_ready_and_cancels_refresh(
+        self,
+    ) -> None:
+        refresh_cancelled = asyncio.Event()
+
+        class FakeCoordinator:
+            def __init__(self, hass, *args) -> None:
+                pass
+
+            async def async_config_entry_first_refresh(self) -> None:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    refresh_cancelled.set()
+
+            async def async_shutdown(self) -> None:
+                pass
+
+        fake_coordinator_module = ModuleType(
+            "custom_components.linak_dpi1c.coordinator"
+        )
+        fake_coordinator_module.LinakDpi1cCoordinator = FakeCoordinator
+        entry = _FakeEntry()
+        forward_setups = AsyncMock()
+        hass = SimpleNamespace(
+            config_entries=SimpleNamespace(async_forward_entry_setups=forward_setups)
+        )
+
+        with (
+            patch.object(
+                client_module, "LinakDpi1cClient", Mock(return_value=object())
+            ),
+            patch.object(
+                integration_module, "FIRST_REFRESH_TIMEOUT", 0.01, create=True
+            ),
+            patch.dict(
+                sys.modules,
+                {"custom_components.linak_dpi1c.coordinator": fake_coordinator_module},
+            ),
+        ):
+            raised = None
+            try:
+                await asyncio.wait_for(
+                    integration_module.async_setup_entry(hass, entry),
+                    timeout=0.25,
+                )
+            except Exception as err:
+                raised = err
+
+        self.assertIsInstance(raised, ConfigEntryNotReady)
+        self.assertIsInstance(raised.__cause__, TimeoutError)
+        self.assertTrue(refresh_cancelled.is_set())
+        forward_setups.assert_not_awaited()
+
+
+if __name__ == "__main__":
+    unittest.main()

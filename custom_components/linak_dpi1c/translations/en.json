@@ -1,0 +1,76 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Set up desk",
+        "description": "Enter the desk's Bluetooth address and the Home Assistant device name.",
+        "data": {
+          "address": "Bluetooth address",
+          "device_name": "Device name"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Home Assistant cannot connect to this Bluetooth address. Wake the desk and make sure a connectable Bluetooth adapter or proxy is online and in range.",
+      "invalid_address": "Bluetooth address is invalid.",
+      "not_linak_dpi1c": "This Bluetooth address does not advertise as a LINAK DPI1C desk.",
+      "required": "Device name is required."
+    },
+    "abort": {
+      "already_configured": "This desk is already configured.",
+      "not_connectable": "This desk was discovered, but Home Assistant cannot connect to it from a connectable Bluetooth adapter or proxy.",
+      "not_linak_dpi1c": "The discovered Bluetooth device is not a LINAK DPI1C desk."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "moving": { "name": "Moving" },
+      "connected": { "name": "Connected" }
+    },
+    "button": {
+      "move_up": { "name": "Move up" },
+      "move_down": { "name": "Move down" },
+      "move_stop": { "name": "Move stop" },
+      "disconnect": { "name": "Disconnect" },
+      "apply_measured_height": { "name": "Apply measured height" },
+      "preset_1": { "name": "Preset 1" },
+      "preset_2": { "name": "Preset 2" },
+      "preset_3": { "name": "Preset 3" },
+      "preset_4": { "name": "Preset 4" },
+      "save_preset_1": { "name": "Preset save 1" },
+      "save_preset_2": { "name": "Preset save 2" },
+      "save_preset_3": { "name": "Preset save 3" },
+      "save_preset_4": { "name": "Preset save 4" },
+      "delete_preset_1": { "name": "Preset delete 1" },
+      "delete_preset_2": { "name": "Preset delete 2" },
+      "delete_preset_3": { "name": "Preset delete 3" },
+      "delete_preset_4": { "name": "Preset delete 4" }
+    },
+    "number": {
+      "target_height": { "name": "Target height" },
+      "measured_height": { "name": "Measured height" }
+    },
+    "select": {
+      "keylock_mode": { "name": "Keylock mode" },
+      "keylock_timeout": { "name": "Keylock timeout" }
+    },
+    "sensor": {
+      "height": { "name": "Height" },
+      "speed": { "name": "Speed" },
+      "motor_direction": { "name": "Motor direction" },
+      "preset_1_height": { "name": "Preset 1 height" },
+      "preset_2_height": { "name": "Preset 2 height" },
+      "preset_3_height": { "name": "Preset 3 height" },
+      "preset_4_height": { "name": "Preset 4 height" }
+    },
+    "switch": {
+      "bluetooth_connection": { "name": "Bluetooth connection" },
+      "key_lock": { "name": "Key lock" },
+      "one_touch_drive": { "name": "One-touch drive" }
+    },
+    "text": {
+      "desk_name": { "name": "Name" }
+    }
+  }
+}

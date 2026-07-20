@@ -1,0 +1,76 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "책상 설정",
+        "description": "책상의 Bluetooth 주소와 Home Assistant에서 사용할 장치 이름을 입력하세요.",
+        "data": {
+          "address": "Bluetooth 주소",
+          "device_name": "장치 이름"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "이 Bluetooth 주소에 연결할 수 없습니다. 책상을 깨우고 연결 가능한 Bluetooth 어댑터 또는 프록시가 온라인이고 범위 내에 있는지 확인하세요.",
+      "invalid_address": "Bluetooth 주소가 올바르지 않습니다.",
+      "not_linak_dpi1c": "이 Bluetooth 장치는 LINAK DPI1C 책상으로 광고되지 않습니다.",
+      "required": "장치 이름이 필요합니다."
+    },
+    "abort": {
+      "already_configured": "이 책상은 이미 설정되어 있습니다.",
+      "not_connectable": "책상을 발견했지만 연결 가능한 Bluetooth 어댑터 또는 프록시를 통해 연결할 수 없습니다.",
+      "not_linak_dpi1c": "발견한 Bluetooth 장치는 LINAK DPI1C 책상이 아닙니다."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "moving": { "name": "이동 중" },
+      "connected": { "name": "연결됨" }
+    },
+    "button": {
+      "move_up": { "name": "위로 이동" },
+      "move_down": { "name": "아래로 이동" },
+      "move_stop": { "name": "이동 정지" },
+      "disconnect": { "name": "연결 해제" },
+      "apply_measured_height": { "name": "측정 높이 적용" },
+      "preset_1": { "name": "프리셋 1" },
+      "preset_2": { "name": "프리셋 2" },
+      "preset_3": { "name": "프리셋 3" },
+      "preset_4": { "name": "프리셋 4" },
+      "save_preset_1": { "name": "프리셋 1 저장" },
+      "save_preset_2": { "name": "프리셋 2 저장" },
+      "save_preset_3": { "name": "프리셋 3 저장" },
+      "save_preset_4": { "name": "프리셋 4 저장" },
+      "delete_preset_1": { "name": "프리셋 1 삭제" },
+      "delete_preset_2": { "name": "프리셋 2 삭제" },
+      "delete_preset_3": { "name": "프리셋 3 삭제" },
+      "delete_preset_4": { "name": "프리셋 4 삭제" }
+    },
+    "number": {
+      "target_height": { "name": "목표 높이" },
+      "measured_height": { "name": "측정 높이" }
+    },
+    "select": {
+      "keylock_mode": { "name": "키 잠금 방식" },
+      "keylock_timeout": { "name": "키 잠금 시간" }
+    },
+    "sensor": {
+      "height": { "name": "높이" },
+      "speed": { "name": "속도" },
+      "motor_direction": { "name": "모터 방향" },
+      "preset_1_height": { "name": "프리셋 1 높이" },
+      "preset_2_height": { "name": "프리셋 2 높이" },
+      "preset_3_height": { "name": "프리셋 3 높이" },
+      "preset_4_height": { "name": "프리셋 4 높이" }
+    },
+    "switch": {
+      "bluetooth_connection": { "name": "Bluetooth 연결" },
+      "key_lock": { "name": "키 잠금" },
+      "one_touch_drive": { "name": "원터치 구동" }
+    },
+    "text": {
+      "desk_name": { "name": "이름" }
+    }
+  }
+}

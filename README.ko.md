@@ -1,0 +1,177 @@
+# Home Assistant용 LINAK DPI1C
+
+> **English:** [README.md](README.md)
+
+LINAK DPI1C 높이 조절 책상 패널을 Bluetooth로 제어하고 모니터링하는 비공식
+Home Assistant 사용자 지정 통합 구성요소입니다. 패널의 공식 하드웨어 기능과
+사용 방법은
+[LINAK DPI1C 제품 페이지](https://www.linak.com/products/controls/dpi-with-display)와
+[DPI 사용자 설명서](https://cdn.linak.com/-/media/files/user-manual-source/en/deskline-dpi-desk-panels-and-desk-control-app-user-manual-eng.pdf)를
+참조하십시오.
+
+이 독립 프로젝트는 LINAK 또는 Home Assistant 프로젝트와 제휴 관계가 없으며,
+해당 단체의 보증이나 지원을 받지 않습니다.
+
+## 안전 경고
+
+**이 통합 구성요소는 실제 책상을 움직일 수 있습니다. 사람, 반려동물, 케이블,
+의자 및 기타 장애물이 없는지 확인하고, 책상을 정지할 수 있는 가까운 곳에서
+제조사의 안전 지침에 따라 사용하십시오.**
+
+**목표 높이**를 변경하거나 **위로 이동**, **아래로 이동** 또는 값이 저장된
+**프리셋 1–4** 버튼을 누르면 실제 움직임이 즉시 시작됩니다. 실수로 이러한
+제어를 작동하지 않도록 주의하고, 책상을 지켜보는 사람이 없을 때는 움직임을
+자동화하지 마십시오. 이 통합 구성요소는 책상의 안전 시스템이나 사용자의
+책임 있는 감독을 대체하지 않습니다.
+
+## 호환성과 요구 사항
+
+- Home Assistant **2026.7.2**에서 테스트했습니다. 이는 테스트한 버전이며
+  보장되는 최소 지원 버전이 아닙니다.
+- Bluetooth가 활성화된 LINAK DPI1C 책상 패널이 필요합니다.
+- Home Assistant의
+  [Bluetooth 통합 구성요소](https://www.home-assistant.io/integrations/bluetooth/)와
+  로컬 Bluetooth 어댑터 또는 활성 연결을 지원하는 Bluetooth 프록시가
+  필요합니다. 어댑터 또는 프록시는 온라인 상태이고 연결 가능하며 통신 범위
+  안에 있어야 하고, 사용 가능한 연결 슬롯이 있어야 합니다.
+- 설정할 때 책상이 깨어 있고 광고 중이어야 합니다. 다른 앱이 책상의 Bluetooth
+  연결을 점유하면 Home Assistant가 연결하지 못할 수 있습니다.
+
+## 수동 설치
+
+이 저장소는 수동 설치만 안내하며 HACS에서 사용할 수 있다고 주장하지 않습니다.
+
+1. 이 저장소 또는 릴리스 압축 파일을 다운로드합니다.
+2. `custom_components/linak_dpi1c`를 Home Assistant 설정 디렉터리의
+   `/config/custom_components/linak_dpi1c`로 복사합니다. 최종 디렉터리 바로
+   아래에 `manifest.json`이 있어야 하며 저장소 디렉터리가 한 단계 더 중첩되면
+   안 됩니다.
+3. Home Assistant를 다시 시작합니다.
+
+이 디렉터리 구조와 재시작 절차는 Home Assistant의 공식
+[`custom_components` 설치 안내](https://developers.home-assistant.io/docs/development_tips/#test-core-integration-changes-in-your-production-home-assistant-environment)를
+따릅니다.
+
+## 페어링과 설정
+
+1. 책상을 깨우고 연결 가능한 Home Assistant Bluetooth 어댑터 또는 프록시의
+   통신 범위 안에 둡니다.
+2. Home Assistant에서 **설정 → 기기 및 서비스**로 이동합니다.
+3. 검색된 통합 구성요소에 **LINAK DPI1C**가 표시되면 **설정**을 선택합니다.
+   표시되지 않으면 **통합 구성요소 추가**를 선택하고 **LINAK DPI1C**를 검색해
+   엽니다.
+4. 요청되면 Home Assistant에서 사용할 기기 이름과 책상의 Bluetooth 주소를
+   입력합니다.
+5. 양식을 제출합니다. 설정 과정은 책상에 연결해 데이터를 읽는 방법으로 연결
+   가능 여부를 확인합니다. 현재 광고 데이터를 사용할 수 있는 경우에는 기기를
+   만들기 전에 해당 데이터가 호환되는 DPI1C를 식별하는지도 확인합니다.
+
+## 지원 엔티티와 기능
+
+엔티티 ID에는 설정한 기기 이름이 포함되므로 아래 표시 이름과 다를 수 있습니다.
+
+| 엔티티 유형 | 엔티티와 동작 |
+| --- | --- |
+| 이진 센서 | **이동 중** 상태와 진단용 **연결됨** 상태 |
+| 숫자 | **목표 높이**(값을 설정하면 움직임 시작)와 설정용 **측정 높이** |
+| 이동 버튼 | **위로 이동**, **아래로 이동**, **이동 정지** |
+| 프리셋 버튼 | **프리셋 1–4**로 이동, 현재 높이를 프리셋 1–4에 저장, 프리셋 1–4 삭제 |
+| 설정 버튼 | **측정 높이 적용**과 **연결 해제** |
+| 센서 | 현재 **높이**, **속도**, **모터 방향**, 프리셋 1–4에 저장된 높이 |
+| 스위치 | **Bluetooth 연결**, **키 잠금**, **원터치 구동** |
+| 선택 | **키 잠금 방식**과 **키 잠금 시간**(3초, 6초 또는 10초) |
+| 텍스트 | 컨트롤러의 **이름**(출력 가능한 ASCII 문자 1–12자) |
+
+**Bluetooth 연결**을 끄거나 **연결 해제**를 누르면 다른 Bluetooth 클라이언트가
+사용할 수 있도록 연결을 해제합니다. Home Assistant 제어를 다시 시작하려면
+**Bluetooth 연결**을 켭니다.
+
+## 표시 높이 보정
+
+책상이 정지한 상태에서만 다음 절차를 사용하십시오.
+
+1. 줄자로 책상의 현재 실제 높이를 측정합니다.
+2. **측정 높이** 엔티티를 해당 실제 측정값으로 설정합니다.
+3. **측정 높이 적용**을 누릅니다.
+
+**측정 높이**를 설정하면 보류 중인 값만 저장되며, 버튼을 누르기 전에는 보정이
+적용되지 않습니다. **측정 높이 적용은 표시되는 현재 높이, 목표 높이 및 프리셋
+높이에 사용하는 높이 보정을 변경합니다. 실제 움직임의 상한 또는 하한을
+설정하거나 변경하지 않습니다.**
+
+## 제한 사항
+
+- 설정 가능한 움직임 상한 및 하한은 **구현되어 있지 않으며** 계속 검토
+  중입니다.
+- 위 엔티티로 표현되는 LINAK DPI1C 동작만 지원합니다.
+- Bluetooth 통신 거리, 무선 간섭, 프록시 기능 및 다른 연결의 점유 상태에 따라
+  신뢰성이 달라질 수 있습니다.
+- Home Assistant 2026.7.2에서 호환성을 테스트했지만, 그 테스트만으로 이전 또는
+  이후 릴리스의 호환성을 보장하지 않습니다.
+
+## 알림 자동화
+
+앉기/서기 알림에는 기본 제공
+[Home Assistant 자동화](https://www.home-assistant.io/docs/automation/yaml/)를
+사용하십시오. 알림이나 사용자가 확인한 후 행동하는 안내를 권장하며, 이
+프로젝트는 사람이 없는 상태에서 책상을 움직이는 자동화를 권장하지 않습니다.
+
+저장소에 포함된 시작 예제:
+
+- [목표 높이 알림](examples/desk_reminder_target_height.yaml)
+- [프리셋 알림](examples/desk_reminder_preset.yaml)
+
+**경고:** 두 예제 모두 책상을 실제로 움직입니다. 예제 엔티티 ID를 바꾸고 목표
+높이 또는 프리셋이 안전한지 확인하며 이동 경로를 비운 뒤, 둘 중 하나만 선택해
+활성화하십시오. 두 예제를 모두 활성화하면 같은 트리거에서 두 개의 이동 명령이
+실행될 수 있습니다. 알림만 보내는 자동화가 여전히 권장됩니다.
+
+이 예제는 HACS 지원을 의미하지 않습니다. 알림에서 `for: 30 minutes`를
+사용하면 Home Assistant를 다시 시작하거나 자동화를 다시 불러올 때 대기 중인
+`for` 시간이 초기화됩니다. 이는 공식
+[자동화 트리거 문서](https://www.home-assistant.io/docs/automation/trigger/#holding-a-state-or-attribute)에
+설명되어 있습니다. 이 상황에서도 타이머가 유지되어야 한다면
+`input_datetime`과 같은 영구 저장 기한을 사용하십시오.
+
+## 문제 해결
+
+- **복사 후 통합 구성요소가 표시되지 않음:** 최종 경로가
+  `/config/custom_components/linak_dpi1c/manifest.json`인지 확인하고 Home
+  Assistant를 다시 시작한 뒤 브라우저를 강력 새로 고침합니다.
+- **책상이 검색되지 않음:** 책상을 깨우고 광고 중인지 확인한 다음
+  **설정 → Bluetooth**에서 연결 가능한 어댑터 또는 프록시가 통신 범위 안에
+  있는지 확인합니다.
+- **연결할 수 없음:** LINAK 앱 또는 다른 Bluetooth 클라이언트를 닫고,
+  어댑터/프록시를 더 가까이 옮기고, 활성 연결을 지원하는지 확인한 뒤 다시
+  시도합니다.
+- **엔티티를 사용할 수 없음:** **Bluetooth 연결**을 켜고 **연결됨** 엔티티와
+  Bluetooth 경로를 확인한 뒤 통합 구성요소를 다시 불러옵니다.
+- **움직임이 시작되지 않거나 중간에 멈춤:** 장애물을 제거하고 명령 전송을
+  중지한 뒤 실제 패널로 책상이 정상 작동하는지 확인하고 Home Assistant 로그를
+  검토합니다. 책상의 안전 동작을 우회하지 마십시오.
+
+진단할 때는 `custom_components.linak_dpi1c`의 디버그 로깅을 켜고 문제를 한 번
+재현한 다음 디버그 로깅을 끄십시오. 로그를 게시하기 전에 Bluetooth MAC 주소,
+IP 주소, 프록시 이름/세부 정보, 위치, 계정 정보, 자격 증명 및 기타 식별 정보를
+가리십시오. 민감한 문제는 [SECURITY.md](SECURITY.md)를 따르십시오.
+
+## 브랜드 자산과 상표
+
+Home Assistant는 공식
+[브랜드 이미지 문서](https://developers.home-assistant.io/docs/core/integration/brand_images/)에
+설명된 대로 `brand/` 디렉터리에 있는 사용자 지정 통합 구성요소의 로컬 이미지를
+지원합니다. 포함된 파일 4개(`icon.png`, `icon@2x.png`, `logo.png`,
+`logo@2x.png`)는 `home-assistant/brands`의
+[`fa9c9089973df410fd2abed51fa7d9b54617e913` 커밋](https://github.com/home-assistant/brands/tree/fa9c9089973df410fd2abed51fa7d9b54617e913/core_integrations/linak)에
+있는 LINAK 파일과 SHA-256 기준으로 바이트 단위까지 동일합니다.
+
+LINAK 명칭, 로고, 상표 및 브랜드 자산의 소유권은 LINAK A/S에 있습니다. 이러한
+자산은 호환 하드웨어를 식별하기 위한 용도로만 포함되며 보증을 의미하지 않고, 이
+저장소의 MIT 라이선스로 사용 권한이 부여되지 않습니다. Home Assistant 명칭과
+표장의 소유권은 해당 권리자에게 있습니다. [NOTICE.md](NOTICE.md)를
+참조하십시오.
+
+## 라이선스
+
+통합 구성요소 코드는 위의 별도 브랜드 자산 고지를 조건으로
+[MIT License](LICENSE)에 따라 사용할 수 있습니다.
