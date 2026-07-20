@@ -29,19 +29,38 @@ responsible supervision.
   guaranteed minimum supported version.
 - A LINAK DPI1C desk panel with Bluetooth enabled.
 - Home Assistant's
-  [Bluetooth integration](https://www.home-assistant.io/integrations/bluetooth/)
-  and either a local Bluetooth adapter or a Bluetooth proxy that supports
-  active connections. The adapter or proxy must be online, connectable, in
+  [Bluetooth integration](https://www.home-assistant.io/integrations/bluetooth/).
+- The tested connection path uses a Home Assistant Bluetooth Proxy that
+  supports active connections. The proxy must be online, connectable, in
   range, and have a free connection slot.
+- Direct operation through the Home Assistant host's local Bluetooth adapter,
+  without a Bluetooth Proxy, has not been functionally verified for this
+  integration. The integration uses Home Assistant's Bluetooth APIs, but this
+  is not a claim that the unverified path works.
 - The desk must be awake and advertising during setup. Another app holding the
   desk's Bluetooth connection can prevent Home Assistant from connecting.
 
-## Manual installation
+## Installation
 
-This repository documents manual installation only; it does not claim HACS
-availability.
+### HACS custom repository
 
-1. Download this repository or a release archive.
+[![Open your Home Assistant instance and open this repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=kkqq9320&repository=ha-linak-dpi1c-control&category=integration)
+
+1. Open HACS.
+2. Open the top-right menu and select **Custom repositories**.
+3. Add `https://github.com/kkqq9320/ha-linak-dpi1c-control` and select
+   **Integration** as the category.
+4. Open **LINAK DPI1C** in HACS and select **Download**.
+5. Restart Home Assistant.
+6. Go to **Settings → Devices & services**, select **Add integration**, and
+   choose **LINAK DPI1C**.
+
+This project is available as a HACS custom repository. It is not listed in the
+default HACS catalog.
+
+### Manual installation
+
+1. Download this repository or the `v0.0.1` release archive.
 2. Copy `custom_components/linak_dpi1c` into the Home Assistant configuration
    directory as `/config/custom_components/linak_dpi1c`. Make sure
    `manifest.json` is directly inside that final directory, with no extra nested
@@ -54,7 +73,7 @@ This directory layout and restart follow Home Assistant's official
 ## Pairing and setup
 
 1. Wake the desk and place it within range of a connectable Home Assistant
-   Bluetooth adapter or proxy.
+   Bluetooth Proxy that supports active connections.
 2. In Home Assistant, go to **Settings → Devices & services**.
 3. If **LINAK DPI1C** appears under discovered integrations, select
    **Configure**. Otherwise select **Add integration**, search for
@@ -86,6 +105,21 @@ Turning off **Bluetooth connection** or pressing **Disconnect** releases the
 connection for another Bluetooth client. Turn **Bluetooth connection** on to
 resume Home Assistant control.
 
+## Key lock options
+
+These controls configure the physical DPI panel; they are not Home Assistant
+authentication or an access-control feature.
+
+- **Key lock** enables or disables the DPI panel's key lock.
+- **Keylock timeout** selects whether the lock activates 3, 6, or 10 seconds
+  after the last physical panel input.
+- **Double tap** requires a double tap to unlock the DPI, followed by tilting
+  the panel to move the desk.
+- **Double tap, second press to drive** unlocks with the double tap and uses
+  the second press to begin adjustment.
+- **Press connect button, double-tap the DPI, then tilt** requires pressing
+  Connect, double-tapping the DPI, and then tilting it to adjust the desk.
+
 ## Correcting the displayed height
 
 Use this workflow only while the desk is stopped:
@@ -111,15 +145,66 @@ set or change upper or lower physical movement limits.**
 
 ## Reminder automations
 
-Use native
-[Home Assistant automations](https://www.home-assistant.io/docs/automation/yaml/)
-for sit/stand reminders. Prefer a notification or other attended prompt: this
-project does not recommend unattended desk-movement automations.
+This integration does not implement the DPI/Desk Connect sit-stand Reminder
+feature. It provides no built-in Reminder entity or scheduler. Use native Home
+Assistant automations as the replacement provided by this project. See the
+[Home Assistant automation documentation](https://www.home-assistant.io/docs/automation/yaml/)
+for configuration syntax.
 
-Repository-local starting examples:
+Prefer a notification or other attended prompt. This project does not recommend
+unattended desk-movement automations.
 
-- [Target-height reminder](examples/desk_reminder_target_height.yaml)
-- [Preset reminder](examples/desk_reminder_preset.yaml)
+### Target-height example
+
+[Target-height reminder](examples/desk_reminder_target_height.yaml)
+
+```yaml
+# Replace both example entity IDs with your own.
+# Verify that 110.0 is a safe height within your desk's range before enabling.
+# Desk motion starts immediately when this action runs; stay with the desk and
+# keep the movement path clear.
+# The pressure sensor does not prove the movement path is clear.
+- alias: "Desk - raise after 30 minutes seated"
+  description: "Raise the desk after the pressure sensor remains on for 30 minutes."
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.desk_pressure_sensor
+      to: "on"
+      for:
+        minutes: 30
+  actions:
+    - action: number.set_value
+      target:
+        entity_id: number.desk_target_height
+      data:
+        value: 110.0
+  mode: single
+```
+
+### Preset example
+
+[Preset reminder](examples/desk_reminder_preset.yaml)
+
+```yaml
+# Replace both example entity IDs with your own.
+# Verify preset 2 already exists and is safe before enabling this automation.
+# Desk motion starts immediately when this action runs; stay with the desk and
+# keep the movement path clear.
+# The pressure sensor does not prove the movement path is clear.
+- alias: "Desk - move to preset 2 after 30 minutes seated"
+  description: "Move the desk to preset 2 after the pressure sensor remains on for 30 minutes."
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.desk_pressure_sensor
+      to: "on"
+      for:
+        minutes: 30
+  actions:
+    - action: button.press
+      target:
+        entity_id: button.desk_preset_2
+  mode: single
+```
 
 **Warning:** Both examples physically move the desk. Replace the example entity
 IDs, verify that the target height or preset is safe, keep the movement path
@@ -127,9 +212,9 @@ clear, and choose and enable only one. Enabling both can issue two movement
 commands from the same trigger. A notification-only reminder remains
 recommended.
 
-These examples are not an assertion of HACS support. If a reminder uses
-`for: 30 minutes`, Home Assistant resets the pending `for` period across a
-Home Assistant restart or automation reload, as documented in the official
+If a reminder uses `for: 30 minutes`, Home Assistant resets the pending `for`
+period across a Home Assistant restart or automation reload, as documented in
+the official
 [automation trigger documentation](https://www.home-assistant.io/docs/automation/trigger/#holding-a-state-or-attribute).
 Use a persisted deadline such as an `input_datetime` if the timer must survive
 those events.
@@ -140,11 +225,13 @@ those events.
   `/config/custom_components/linak_dpi1c/manifest.json`, restart Home Assistant,
   and hard-refresh the browser.
 - **Desk is not discovered:** wake the desk, confirm it is advertising, and
-  check **Settings → Bluetooth** for a connectable adapter or proxy in range.
+  check **Settings → Bluetooth** for a connectable active-connection Proxy in
+  range.
 - **Cannot connect:** close the LINAK app or other Bluetooth client, move the
-  adapter/proxy closer, confirm it supports active connections, and try again.
+  Proxy closer, confirm it supports active connections, and try again.
 - **Entities are unavailable:** turn on **Bluetooth connection**, verify the
-  **Connected** entity and Bluetooth path, then reload the integration.
+  **Connected** entity and tested Bluetooth Proxy path, then reload the
+  integration.
 - **Movement does not begin or stops:** clear obstacles, stop issuing commands,
   verify the desk works from its physical panel, and review Home Assistant
   logs. Never bypass the desk's safety behavior.

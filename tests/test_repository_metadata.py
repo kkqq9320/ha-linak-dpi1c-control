@@ -1,6 +1,8 @@
 """Release-boundary metadata tests."""
 
+import json
 from pathlib import Path
+import re
 import shutil
 
 # Fixed-argument Git checks validate repository ignore behavior.
@@ -12,6 +14,26 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 GIT_EXECUTABLE = shutil.which("git")
+README_PATHS = (ROOT / "README.md", ROOT / "README.ko.md")
+HACS_REPOSITORY_URL = "https://github.com/kkqq9320/ha-linak-dpi1c-control"
+HACS_MY_URL = (
+    "https://my.home-assistant.io/redirect/hacs_repository/"
+    "?owner=kkqq9320&repository=ha-linak-dpi1c-control&category=integration"
+)
+HACS_ACTION_SHA = "1ebf01c408f29afcb6406bd431bc98fd8cbb15aa"
+HASSFEST_ACTION_SHA = "f4ca6f671bd429efb108c0f2fa0ae8af0215986c"
+CHECKOUT_ACTION_SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+EXPECTED_KOREAN_ENTITY_TYPES = (
+    "Binary sensor",
+    "Number",
+    "Button (Movement)",
+    "Button (Preset)",
+    "Button (Configuration)",
+    "Sensor",
+    "Switch",
+    "Select",
+    "Text",
+)
 
 EXPECTED_REMINDER_TRIGGER = {
     "trigger": "state",
@@ -54,6 +76,17 @@ EXPECTED_REMINDER_AUTOMATIONS = {
 }
 
 
+def _extract_inline_example(readme: str, filename: str) -> str:
+    pattern = (
+        rf"\]\(examples/{re.escape(filename)}\)\n\n"
+        rf"```yaml\n(?P<yaml>.*?)\n```"
+    )
+    match = re.search(pattern, readme, flags=re.DOTALL)
+    if match is None:
+        raise AssertionError(f"Missing inline YAML immediately after {filename}")
+    return f"{match.group('yaml')}\n"
+
+
 class RepositoryMetadataTests(unittest.TestCase):
     def test_required_release_documents_exist(self) -> None:
         for filename in ("LICENSE", "NOTICE.md", "SECURITY.md", ".gitignore"):
@@ -77,6 +110,10 @@ class RepositoryMetadataTests(unittest.TestCase):
             "!/LICENSE",
             "!/NOTICE.md",
             "!/SECURITY.md",
+            "!/.github/",
+            "!/.github/workflows/",
+            "!/.github/workflows/validate.yml",
+            "!/hacs.json",
             "!/custom_components/",
             "!/custom_components/linak_dpi1c/",
             "!/custom_components/linak_dpi1c/**",
@@ -97,6 +134,10 @@ class RepositoryMetadataTests(unittest.TestCase):
             "custom_components/other_integration/secret.txt": True,
             "unplanned_root_canary/secret.txt": True,
             "another_unplanned_root/nested.txt": True,
+            "hacs.json": False,
+            ".github/workflows/validate.yml": False,
+            ".github/workflows/unplanned.yml": True,
+            ".github/unplanned.txt": True,
         }
         for path, expected_ignored in cases.items():
             with self.subTest(path=path):
@@ -120,6 +161,38 @@ class RepositoryMetadataTests(unittest.TestCase):
         for rule in ("__pycache__/", "*.pyc", ".ruff_cache/", ".pytest_cache/"):
             with self.subTest(rule=rule):
                 self.assertIn(rule, lines)
+
+    def test_hacs_custom_repository_metadata_is_minimal(self) -> None:
+        path = ROOT / "hacs.json"
+        self.assertTrue(path.is_file())
+        self.assertEqual(
+            {"name": "LINAK DPI1C"},
+            json.loads(path.read_text(encoding="utf-8")),
+        )
+
+    def test_validation_workflow_uses_pinned_official_actions(self) -> None:
+        path = ROOT / ".github" / "workflows" / "validate.yml"
+        self.assertTrue(path.is_file())
+        workflow = path.read_text(encoding="utf-8")
+        self.assertIn("permissions: {}", workflow)
+        self.assertIn(f'uses: "hacs/action@{HACS_ACTION_SHA}"', workflow)
+        self.assertIn('category: "integration"', workflow)
+        self.assertIn(f'uses: "actions/checkout@{CHECKOUT_ACTION_SHA}"', workflow)
+        self.assertIn(
+            f'uses: "home-assistant/actions/hassfest@{HASSFEST_ACTION_SHA}"',
+            workflow,
+        )
+        for event in ("push:", "pull_request:", "schedule:", "workflow_dispatch:"):
+            with self.subTest(event=event):
+                self.assertIn(event, workflow)
+
+    def test_manifest_version_matches_first_release(self) -> None:
+        manifest = json.loads(
+            (ROOT / "custom_components" / "linak_dpi1c" / "manifest.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual("0.0.1", manifest["version"])
 
     def test_notice_records_linak_brand_asset_provenance(self) -> None:
         notice = (ROOT / "NOTICE.md").read_text(encoding="utf-8")
@@ -236,6 +309,115 @@ class RepositoryMetadataTests(unittest.TestCase):
             "Home Assistant를 다시 시작하거나 자동화를 다시 불러올 때",
             korean,
         )
+
+    def test_readmes_document_hacs_custom_repository_installation(self) -> None:
+        for path in README_PATHS:
+            with self.subTest(readme=path.name):
+                readme = path.read_text(encoding="utf-8")
+                self.assertIn("HACS", readme)
+                self.assertIn("Custom repositories", readme)
+                self.assertIn(HACS_REPOSITORY_URL, readme)
+                self.assertIn(HACS_MY_URL, readme)
+                self.assertNotIn("manual installation only", readme.casefold())
+                self.assertNotIn("수동 설치만 안내", readme)
+
+    def test_readmes_state_that_builtin_reminders_are_not_implemented(
+        self,
+    ) -> None:
+        english = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        korean = " ".join((ROOT / "README.ko.md").read_text(encoding="utf-8").split())
+        self.assertIn(
+            "This integration does not implement the DPI/Desk Connect sit-stand "
+            "Reminder feature.",
+            english,
+        )
+        self.assertIn("no built-in Reminder entity or scheduler", english)
+        self.assertIn("native Home Assistant automations", english)
+        self.assertIn(
+            "DPI/Desk Connect의 앉기/서기 Reminder 기능은 구현되어 있지 않습니다.",
+            korean,
+        )
+        self.assertIn("기본 제공 Reminder entity나 scheduler도 없습니다.", korean)
+        self.assertIn("Home Assistant의 기본 automation으로 대체", korean)
+
+    def test_readmes_inline_the_exact_linked_automation_yaml(self) -> None:
+        for path in README_PATHS:
+            readme = path.read_text(encoding="utf-8")
+            for filename in EXPECTED_REMINDER_AUTOMATIONS:
+                with self.subTest(readme=path.name, filename=filename):
+                    expected = (ROOT / "examples" / filename).read_text(
+                        encoding="utf-8"
+                    )
+                    self.assertEqual(
+                        expected,
+                        _extract_inline_example(readme, filename),
+                    )
+
+    def test_readmes_distinguish_tested_and_unverified_bluetooth_paths(
+        self,
+    ) -> None:
+        english = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        korean = " ".join((ROOT / "README.ko.md").read_text(encoding="utf-8").split())
+        self.assertIn(
+            "The tested connection path uses a Home Assistant Bluetooth Proxy "
+            "that supports active connections.",
+            english,
+        )
+        self.assertIn(
+            "without a Bluetooth Proxy, has not been functionally verified",
+            english,
+        )
+        self.assertIn(
+            "테스트한 연결 경로는 활성 연결을 지원하는 Home Assistant Bluetooth "
+            "Proxy를 사용합니다.",
+            korean,
+        )
+        self.assertIn(
+            "Bluetooth Proxy 없이 Home Assistant 호스트의 로컬 Bluetooth adapter로 "
+            "직접 연결하는 방식은 이 통합 구성요소에서 동작을 확인하지 않았습니다.",
+            korean,
+        )
+
+    def test_readmes_document_every_key_lock_option(self) -> None:
+        required = (
+            "Double tap",
+            "Double tap, second press to drive",
+            "Press connect button, double-tap the DPI, then tilt",
+            "3",
+            "6",
+            "10",
+        )
+        for path in README_PATHS:
+            readme = " ".join(path.read_text(encoding="utf-8").split())
+            with self.subTest(readme=path.name):
+                for text in required:
+                    self.assertIn(text, readme)
+                self.assertIn("access-control", readme)
+
+    def test_korean_supported_entity_platform_types_remain_english(self) -> None:
+        korean = (ROOT / "README.ko.md").read_text(encoding="utf-8")
+        section = korean.split("## 지원 엔티티와 기능", 1)[1].split("\n## ", 1)[0]
+        first_cells = [
+            line.split("|")[1].strip()
+            for line in section.splitlines()
+            if line.startswith("| ") and not line.startswith("| ---")
+        ]
+        self.assertEqual(
+            list(EXPECTED_KOREAN_ENTITY_TYPES),
+            first_cells[1:],
+        )
+        for translated_type in (
+            "이진 센서",
+            "숫자",
+            "이동 버튼",
+            "프리셋 버튼",
+            "설정 버튼",
+            "센서",
+            "스위치",
+            "선택",
+            "텍스트",
+        ):
+            self.assertNotIn(f"| {translated_type} |", section)
 
 
 if __name__ == "__main__":

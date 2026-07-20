@@ -6,6 +6,12 @@
 !/LICENSE
 !/NOTICE.md
 !/SECURITY.md
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/validate.yml
+!/hacs.json
 !/custom_components/
 /custom_components/*
 !/custom_components/linak_dpi1c/
