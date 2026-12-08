@@ -134,6 +134,10 @@ SENSITIVE_DIAGNOSTIC_CANARY = "secret-proxy-name [2001:db8::1] /org/bluez/hci0"
 
 
 class _FakeHass:
+    @property
+    def loop(self):
+        return asyncio.get_running_loop()
+
     def async_create_task(self, coroutine):
         return asyncio.create_task(coroutine)
 
@@ -1087,6 +1091,74 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(client.data.target_height_cm, 100.0)
         await client._async_cancel_move_task()
+
+    def _client_with_status_read(self, read: AsyncMock):
+        client = self._client()
+        client.data.moving = False
+        client._client = SimpleNamespace(is_connected=True, read_gatt_char=read)
+        return client
+
+    async def test_silent_moving_status_is_resynced(self) -> None:
+        read = AsyncMock(return_value=bytes.fromhex("d0070000"))
+        client = self._client_with_status_read(read)
+
+        with patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01):
+            client._handle_status(bytes.fromhex("d0079cff"))
+            self.assertTrue(client.data.moving)
+            await asyncio.sleep(0.05)
+
+        read.assert_awaited_once_with(client_module.STATUS_CHAR_UUID)
+        self.assertFalse(client.data.moving)
+        self.assertEqual(client.data.direction, "stopped")
+
+    async def test_stopped_notification_cancels_status_resync(self) -> None:
+        read = AsyncMock(return_value=bytes.fromhex("d0070000"))
+        client = self._client_with_status_read(read)
+
+        with patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01):
+            client._handle_status(bytes.fromhex("d0079cff"))
+            client._handle_status(bytes.fromhex("d0070000"))
+            await asyncio.sleep(0.05)
+
+        read.assert_not_awaited()
+
+    async def test_status_resync_skipped_while_move_task_runs(self) -> None:
+        read = AsyncMock(return_value=bytes.fromhex("d0070000"))
+        client = self._client_with_status_read(read)
+        client._move_task = asyncio.create_task(asyncio.Event().wait())
+
+        with patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01):
+            # Moving up, toward the active 100 cm target, keeps the task running.
+            client._handle_status(bytes.fromhex("d0076400"))
+            await asyncio.sleep(0.05)
+
+        read.assert_not_awaited()
+        await client._async_cancel_move_task()
+
+    async def test_status_resync_does_not_reconnect(self) -> None:
+        read = AsyncMock(return_value=bytes.fromhex("d0070000"))
+        client = self._client_with_status_read(read)
+        client._async_client = AsyncMock()
+
+        with patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01):
+            client._handle_status(bytes.fromhex("d0079cff"))
+            client._client = None
+            await asyncio.sleep(0.05)
+
+        client._async_client.assert_not_awaited()
+        read.assert_not_awaited()
+        self.assertTrue(client.data.moving)
+
+    async def test_status_resync_read_failure_keeps_state(self) -> None:
+        read = AsyncMock(side_effect=client_module.BleakError("read failed"))
+        client = self._client_with_status_read(read)
+
+        with patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01):
+            client._handle_status(bytes.fromhex("d0079cff"))
+            await asyncio.sleep(0.05)
+
+        read.assert_awaited_once_with(client_module.STATUS_CHAR_UUID)
+        self.assertTrue(client.data.moving)
 
     def test_malformed_callbacks_preserve_state_and_rate_limit_warning(self) -> None:
         client = self._client()

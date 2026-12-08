@@ -75,6 +75,8 @@ MOVE_START_TIMEOUT = 10.0
 MOVE_STALL_TIMEOUT = 3.0
 MOVE_PROGRESS_THRESHOLD_CM = 0.1
 MALFORMED_NOTIFICATION_LOG_INTERVAL = 60.0
+# Status notifications arrive about every 0.1 s while the desk moves.
+MOVING_STATUS_RESYNC_DELAY = 2.0
 
 
 class LinakDpi1cError(HomeAssistantError):
@@ -132,6 +134,7 @@ class LinakDpi1cClient:
         self._move_restart_handshake_required = False
         self._released = False
         self._last_malformed_notification_log: float | None = None
+        self._status_resync_handle: asyncio.TimerHandle | None = None
 
     @property
     def connected(self) -> bool:
@@ -652,6 +655,7 @@ class LinakDpi1cClient:
                 await client.disconnect()
             except BleakError:
                 _LOGGER.debug("Error while disconnecting LINAK DPI1C")
+        self._cancel_status_resync()
         self.data.connected = False
         self._publish()
 
@@ -770,6 +774,7 @@ class LinakDpi1cClient:
             self._client = None
         self.data.connected = False
         self._cancel_move_task()
+        self._cancel_status_resync()
         self._publish()
 
     @callback
@@ -854,7 +859,44 @@ class LinakDpi1cClient:
             self.data.target_height_cm = round(status.height_cm, 1)
         if not status.moving and not self._is_move_task_active():
             self.data.target_height_cm = round(status.height_cm, 1)
+        self._reschedule_status_resync()
         self._publish()
+
+    def _reschedule_status_resync(self) -> None:
+        """Re-read status if a moving state outside an HA move goes silent."""
+        self._cancel_status_resync()
+        if self.data.moving and not self._is_move_task_active():
+            self._status_resync_handle = self.hass.loop.call_later(
+                MOVING_STATUS_RESYNC_DELAY, self._start_status_resync
+            )
+
+    def _cancel_status_resync(self) -> None:
+        if self._status_resync_handle is not None:
+            self._status_resync_handle.cancel()
+            self._status_resync_handle = None
+
+    @callback
+    def _start_status_resync(self) -> None:
+        self._status_resync_handle = None
+        self.hass.async_create_task(self._async_resync_status())
+
+    async def _async_resync_status(self) -> None:
+        """Read the status characteristic once without reconnecting."""
+        if not self.data.moving or self._is_move_task_active():
+            return
+        async with self._operation_lock:
+            client = self._client
+            if client is None or not client.is_connected:
+                return
+            try:
+                status = await client.read_gatt_char(STATUS_CHAR_UUID)
+            except BleakError:
+                _LOGGER.debug("LINAK DPI1C status resync read failed")
+                return
+            try:
+                self._handle_status(bytes(status))
+            except ValueError:
+                self._log_malformed_notification()
 
     def _publish(self) -> None:
         if self._data_callback:
