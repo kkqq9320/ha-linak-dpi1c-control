@@ -1,6 +1,6 @@
 # Replace both example entity IDs with your own.
 # Verify preset 2 already exists and is safe before enabling this automation.
-# Desk motion starts immediately when this action runs; stay with the desk and
+# Desk motion can start right away or several seconds after this action runs; stay with the desk and
 # keep the movement path clear.
 # The pressure sensor does not prove the movement path is clear.
 - alias: "Desk - move to preset 2 after 30 minutes seated"

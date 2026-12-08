@@ -247,7 +247,7 @@ class RepositoryMetadataTests(unittest.TestCase):
         }
         common_guidance = (
             "replace both example entity ids",
-            "desk motion starts immediately",
+            "desk motion can start right away or several seconds after this action runs",
             "stay with the desk",
             "keep the movement path clear",
             "pressure sensor does not prove the movement path is clear",
