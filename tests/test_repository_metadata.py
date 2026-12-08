@@ -186,13 +186,13 @@ class RepositoryMetadataTests(unittest.TestCase):
             with self.subTest(event=event):
                 self.assertIn(event, workflow)
 
-    def test_manifest_version_matches_first_release(self) -> None:
+    def test_manifest_version_matches_release(self) -> None:
         manifest = json.loads(
             (ROOT / "custom_components" / "linak_dpi1c" / "manifest.json").read_text(
                 encoding="utf-8"
             )
         )
-        self.assertEqual("0.0.1", manifest["version"])
+        self.assertEqual("0.0.2", manifest["version"])
 
     def test_notice_records_linak_brand_asset_provenance(self) -> None:
         notice = (ROOT / "NOTICE.md").read_text(encoding="utf-8")
