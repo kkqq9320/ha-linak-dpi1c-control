@@ -137,6 +137,7 @@ class LinakDpi1cClient:
         self._released = False
         self._last_malformed_notification_log: float | None = None
         self._status_resync_handle: asyncio.TimerHandle | None = None
+        self._status_notification_count = 0
 
     @property
     def connected(self) -> bool:
@@ -781,6 +782,7 @@ class LinakDpi1cClient:
 
     @callback
     def _status_callback(self, _sender: Any, data: bytearray) -> None:
+        self._status_notification_count += 1
         try:
             self._handle_status(bytes(data))
         except ValueError:
@@ -884,17 +886,24 @@ class LinakDpi1cClient:
 
     async def _async_resync_status(self) -> None:
         """Read the status characteristic once without reconnecting."""
-        if not self.data.moving or self._is_move_task_active():
-            return
         async with self._operation_lock:
+            if not self.data.moving or self._is_move_task_active():
+                return
             client = self._client
             if client is None or not client.is_connected:
                 return
+            notifications_before_read = self._status_notification_count
             try:
                 async with asyncio.timeout(STATUS_RESYNC_READ_TIMEOUT):
                     status = await client.read_gatt_char(STATUS_CHAR_UUID)
             except (BleakError, TimeoutError):
                 _LOGGER.debug("LINAK DPI1C status resync read failed")
+                return
+            # A notification or an HA move that arrived during the read is newer than this reply.
+            if (
+                self._status_notification_count != notifications_before_read
+                or self._is_move_task_active()
+            ):
                 return
             try:
                 self._handle_status(bytes(status))

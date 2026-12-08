@@ -1172,6 +1172,41 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(client.hass.tasks[0].exception())
         self.assertTrue(client.data.moving)
 
+    async def test_status_resync_discards_read_older_than_new_notification(
+        self,
+    ) -> None:
+        client = self._client_with_status_read(AsyncMock())
+
+        async def newer_notification_arrives_during_read(_uuid):
+            client._status_callback(None, bytearray(bytes.fromhex("da076400")))
+            return bytes.fromhex("d0070000")
+
+        client._client.read_gatt_char.side_effect = (
+            newer_notification_arrives_during_read
+        )
+        with patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01):
+            client._handle_status(bytes.fromhex("d0079cff"))
+            await asyncio.sleep(0.05)
+
+        self.assertIsNone(client.hass.tasks[0].exception())
+        self.assertTrue(client.data.moving)
+        self.assertEqual(client.data.direction, "up")
+        self.assertEqual(client.data.height_cm, 80.1)
+
+    async def test_status_resync_rechecks_move_task_after_taking_lock(self) -> None:
+        read = AsyncMock(return_value=bytes.fromhex("d0070000"))
+        client = self._client_with_status_read(read)
+
+        with patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01):
+            async with client._operation_lock:
+                client._handle_status(bytes.fromhex("d0079cff"))
+                await asyncio.sleep(0.05)
+                client._move_task = asyncio.create_task(asyncio.Event().wait())
+            await asyncio.sleep(0.05)
+
+        read.assert_not_awaited()
+        await client._async_cancel_move_task()
+
     async def test_status_resync_read_timeout_keeps_state(self) -> None:
         read = AsyncMock(side_effect=TimeoutError)
         client = self._client_with_status_read(read)

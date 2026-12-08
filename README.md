@@ -18,8 +18,9 @@ and other obstacles clear, remain close enough to stop the desk, and follow the
 desk manufacturer's safety instructions.**
 
 Changing **Target height**, pressing **Move up** or **Move down**, and pressing
-an assigned **Preset 1–4** button start physical motion immediately. Do not use
-these controls accidentally, and do not automate desk movement while the desk
+an assigned **Preset 1–4** button start physical motion, usually at once and
+sometimes several seconds later over a slow Bluetooth link. Do not use these
+controls accidentally, and do not automate desk movement while the desk
 is unattended. The integration does not replace the desk's safety systems or
 responsible supervision.
 
@@ -161,7 +162,7 @@ unattended desk-movement automations.
 ```yaml
 # Replace both example entity IDs with your own.
 # Verify that 110.0 is a safe height within your desk's range before enabling.
-# Desk motion starts immediately when this action runs; stay with the desk and
+# Desk motion can start right away or several seconds after this action runs; stay with the desk and
 # keep the movement path clear.
 # The pressure sensor does not prove the movement path is clear.
 - alias: "Desk - raise after 30 minutes seated"
@@ -188,7 +189,7 @@ unattended desk-movement automations.
 ```yaml
 # Replace both example entity IDs with your own.
 # Verify preset 2 already exists and is safe before enabling this automation.
-# Desk motion starts immediately when this action runs; stay with the desk and
+# Desk motion can start right away or several seconds after this action runs; stay with the desk and
 # keep the movement path clear.
 # The pressure sensor does not prove the movement path is clear.
 - alias: "Desk - move to preset 2 after 30 minutes seated"

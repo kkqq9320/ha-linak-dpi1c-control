@@ -19,7 +19,8 @@ Home Assistant 사용자 지정 통합 구성요소입니다. 패널의 공식 �
 제조사의 안전 지침에 따라 사용하십시오.**
 
 **목표 높이**를 변경하거나 **위로 이동**, **아래로 이동** 또는 값이 저장된
-**프리셋 1–4** 버튼을 누르면 실제 움직임이 즉시 시작됩니다. 실수로 이러한
+**프리셋 1–4** 버튼을 누르면 실제 움직임이 시작됩니다. 보통 바로 움직이지만
+블루투스 연결이 느리면 몇 초 뒤에 움직이기 시작할 수도 있습니다. 실수로 이러한
 제어를 작동하지 않도록 주의하고, 책상을 지켜보는 사람이 없을 때는 움직임을
 자동화하지 마십시오. 이 통합 구성요소는 책상의 안전 시스템이나 사용자의
 책임 있는 감독을 대체하지 않습니다.
@@ -163,7 +164,7 @@ Assistant의 기본 automation으로 대체해 사용하십시오. 설정 형식
 ```yaml
 # Replace both example entity IDs with your own.
 # Verify that 110.0 is a safe height within your desk's range before enabling.
-# Desk motion starts immediately when this action runs; stay with the desk and
+# Desk motion can start right away or several seconds after this action runs; stay with the desk and
 # keep the movement path clear.
 # The pressure sensor does not prove the movement path is clear.
 - alias: "Desk - raise after 30 minutes seated"
@@ -190,7 +191,7 @@ Assistant의 기본 automation으로 대체해 사용하십시오. 설정 형식
 ```yaml
 # Replace both example entity IDs with your own.
 # Verify preset 2 already exists and is safe before enabling this automation.
-# Desk motion starts immediately when this action runs; stay with the desk and
+# Desk motion can start right away or several seconds after this action runs; stay with the desk and
 # keep the movement path clear.
 # The pressure sensor does not prove the movement path is clear.
 - alias: "Desk - move to preset 2 after 30 minutes seated"
