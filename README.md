@@ -60,7 +60,7 @@ default HACS catalog.
 
 ### Manual installation
 
-1. Download this repository or the `v0.0.1` release archive.
+1. Download this repository or the latest release archive.
 2. Copy `custom_components/linak_dpi1c` into the Home Assistant configuration
    directory as `/config/custom_components/linak_dpi1c`. Make sure
    `manifest.json` is directly inside that final directory, with no extra nested

@@ -142,6 +142,16 @@ class _FakeHass:
         return asyncio.create_task(coroutine)
 
 
+class _TaskRecordingHass(_FakeHass):
+    def __init__(self) -> None:
+        self.tasks = []
+
+    def async_create_task(self, coroutine):
+        task = super().async_create_task(coroutine)
+        self.tasks.append(task)
+        return task
+
+
 class _FakeEntry:
     def __init__(self) -> None:
         self.data = {
@@ -1094,6 +1104,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
     def _client_with_status_read(self, read: AsyncMock):
         client = self._client()
+        client.hass = _TaskRecordingHass()
         client.data.moving = False
         client._client = SimpleNamespace(is_connected=True, read_gatt_char=read)
         return client
@@ -1158,6 +1169,37 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.05)
 
         read.assert_awaited_once_with(client_module.STATUS_CHAR_UUID)
+        self.assertIsNone(client.hass.tasks[0].exception())
+        self.assertTrue(client.data.moving)
+
+    async def test_status_resync_read_timeout_keeps_state(self) -> None:
+        read = AsyncMock(side_effect=TimeoutError)
+        client = self._client_with_status_read(read)
+
+        with patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01):
+            client._handle_status(bytes.fromhex("d0079cff"))
+            await asyncio.sleep(0.05)
+
+        self.assertIsNone(client.hass.tasks[0].exception())
+        self.assertTrue(client.data.moving)
+
+    async def test_hung_status_resync_read_releases_operation_lock(self) -> None:
+        async def never_returns(_uuid):
+            await asyncio.Event().wait()
+
+        client = self._client_with_status_read(AsyncMock(side_effect=never_returns))
+
+        with (
+            patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01),
+            patch.object(client_module, "STATUS_RESYNC_READ_TIMEOUT", 0.01),
+        ):
+            client._handle_status(bytes.fromhex("d0079cff"))
+            await asyncio.sleep(0.1)
+
+        task = client.hass.tasks[0]
+        self.assertTrue(task.done())
+        self.assertIsNone(task.exception())
+        self.assertFalse(client._operation_lock.locked())
         self.assertTrue(client.data.moving)
 
     def test_malformed_callbacks_preserve_state_and_rate_limit_warning(self) -> None:

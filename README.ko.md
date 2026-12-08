@@ -62,7 +62,7 @@ Home Assistant 사용자 지정 통합 구성요소입니다. 패널의 공식 �
 
 ### 수동 설치
 
-1. 이 저장소 또는 `v0.0.1` 릴리스 압축 파일을 다운로드합니다.
+1. 이 저장소 또는 최신 릴리스 압축 파일을 다운로드합니다.
 2. `custom_components/linak_dpi1c`를 Home Assistant 설정 디렉터리의
    `/config/custom_components/linak_dpi1c`로 복사합니다. 최종 디렉터리 바로
    아래에 `manifest.json`이 있어야 하며 저장소 디렉터리가 한 단계 더 중첩되면
