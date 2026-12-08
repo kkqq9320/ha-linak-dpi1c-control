@@ -931,16 +931,41 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             written_payloads,
         )
 
-    async def test_stalled_move_sends_stop_and_heartbeat(self) -> None:
+    async def test_move_waits_past_stall_timeout_for_desk_to_start(self) -> None:
         client = self._client()
 
+        def desk_arrives_on_second_write(_payload):
+            if client._write_move.await_count == 2:
+                client.data.height_cm = 99.8
+                client.data.speed = 0.0
+
+        client._write_move.side_effect = desk_arrives_on_second_write
         with (
             patch.object(client_module, "monotonic", side_effect=[0.0, 0.0, 4.0]),
             patch.object(client_module.asyncio, "sleep", new=AsyncMock()),
+            self.assertNoLogs(client_module._LOGGER, level="WARNING"),
         ):
-            with self.assertLogs(client_module._LOGGER, level="WARNING"):
-                await client._async_move_loop(100.0)
+            await client._async_move_loop(100.0)
 
+        client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
+        self.assertEqual(client._write_move.await_count, 2)
+        self.assertNotIn(
+            client_module.command_heartbeat(),
+            [call.args[0] for call in client._write_move.await_args_list],
+        )
+        self.assertEqual(client.data.target_height_cm, 99.8)
+
+    async def test_move_that_never_starts_aborts_after_start_timeout(self) -> None:
+        client = self._client()
+
+        with (
+            patch.object(client_module, "monotonic", side_effect=[0.0, 0.0, 10.0]),
+            patch.object(client_module.asyncio, "sleep", new=AsyncMock()),
+            self.assertLogs(client_module._LOGGER, level="WARNING") as logs,
+        ):
+            await client._async_move_loop(100.0)
+
+        self.assertIn("did not start moving toward 100.0 cm", logs.output[0])
         client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
         self.assertEqual(
             client._write_move.await_args_list[-1].args[0],
@@ -948,6 +973,55 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(client.data.moving)
         self.assertEqual(client.data.target_height_cm, 80.0)
+
+    async def test_stalled_move_after_start_sends_stop_and_heartbeat(self) -> None:
+        client = self._client()
+
+        def desk_starts_on_first_write(_payload):
+            if client._write_move.await_count == 1:
+                client.data.height_cm = 81.0
+
+        client._write_move.side_effect = desk_starts_on_first_write
+        with (
+            patch.object(
+                client_module, "monotonic", side_effect=[0.0, 0.0, 0.5, 4.0]
+            ),
+            patch.object(client_module.asyncio, "sleep", new=AsyncMock()),
+            self.assertLogs(client_module._LOGGER, level="WARNING") as logs,
+        ):
+            await client._async_move_loop(100.0)
+
+        self.assertIn(
+            "made no height progress while moving to 100.0 cm", logs.output[0]
+        )
+        client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
+        self.assertEqual(
+            client._write_move.await_args_list[-1].args[0],
+            client_module.command_heartbeat(),
+        )
+        self.assertFalse(client.data.moving)
+        self.assertEqual(client.data.target_height_cm, 81.0)
+
+    async def test_first_known_height_does_not_count_as_movement_start(self) -> None:
+        client = self._client()
+        client.data.height_cm = None
+
+        def height_becomes_known_on_first_write(_payload):
+            if client._write_move.await_count == 1:
+                client.data.height_cm = 80.0
+
+        client._write_move.side_effect = height_becomes_known_on_first_write
+        with (
+            patch.object(
+                client_module, "monotonic", side_effect=[0.0, 0.0, 4.0, 10.0]
+            ),
+            patch.object(client_module.asyncio, "sleep", new=AsyncMock()),
+            self.assertLogs(client_module._LOGGER, level="WARNING") as logs,
+        ):
+            await client._async_move_loop(100.0)
+
+        self.assertIn("did not start moving", logs.output[0])
+        self.assertNotIn("no height progress", "\n".join(logs.output))
 
     async def test_move_duration_limit_stops_even_when_stall_timer_has_not_elapsed(
         self,
