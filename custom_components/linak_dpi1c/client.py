@@ -77,6 +77,8 @@ MOVE_PROGRESS_THRESHOLD_CM = 0.1
 MALFORMED_NOTIFICATION_LOG_INTERVAL = 60.0
 # Status notifications arrive about every 0.1 s while the desk moves.
 MOVING_STATUS_RESYNC_DELAY = 2.0
+# The resync read holds the operation lock, so a stalled link must not block commands for long.
+STATUS_RESYNC_READ_TIMEOUT = 3.0
 
 
 class LinakDpi1cError(HomeAssistantError):
@@ -889,8 +891,9 @@ class LinakDpi1cClient:
             if client is None or not client.is_connected:
                 return
             try:
-                status = await client.read_gatt_char(STATUS_CHAR_UUID)
-            except BleakError:
+                async with asyncio.timeout(STATUS_RESYNC_READ_TIMEOUT):
+                    status = await client.read_gatt_char(STATUS_CHAR_UUID)
+            except (BleakError, TimeoutError):
                 _LOGGER.debug("LINAK DPI1C status resync read failed")
                 return
             try:
