@@ -22,7 +22,7 @@ class LinakDpi1cMetadataTest(unittest.TestCase):
 
         self.assertEqual(manifest["domain"], "linak_dpi1c")
         self.assertEqual(manifest["integration_type"], "device")
-        self.assertEqual(manifest["version"], "0.0.1")
+        self.assertEqual(manifest["version"], "0.0.2")
         self.assertEqual(manifest["requirements"], [])
         self.assertEqual(manifest["documentation"], REPOSITORY_URL)
         self.assertEqual(manifest["issue_tracker"], f"{REPOSITORY_URL}/issues")
