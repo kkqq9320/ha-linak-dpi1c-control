@@ -51,6 +51,8 @@ class LinakDpi1cClientSourceTest(unittest.TestCase):
         source = CLIENT_PATH.read_text()
 
         self.assertIn("MOVE_STALL_TIMEOUT", source)
+        self.assertIn("MOVE_START_TIMEOUT", source)
+        self.assertIn("Desk did not start moving", source)
         self.assertIn("MOVE_MAX_DURATION", source)
         self.assertIn("Desk made no height progress", source)
         self.assertIn("Timed out while moving", source)

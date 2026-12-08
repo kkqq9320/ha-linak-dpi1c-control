@@ -70,7 +70,8 @@ ADDITIONAL_DISCOVERY_TIMEOUT = 15.0
 MOVE_COMMAND_INTERVAL = 0.05
 MOVE_MAX_DURATION = 45.0
 MOVE_RESTART_DELAY = 2.0
-MOVE_START_GRACE = 2.0
+# A Bluetooth proxy can hold queued writes for several seconds before the desk starts.
+MOVE_START_TIMEOUT = 10.0
 MOVE_STALL_TIMEOUT = 3.0
 MOVE_PROGRESS_THRESHOLD_CM = 0.1
 MALFORMED_NOTIFICATION_LOG_INTERVAL = 60.0
@@ -515,6 +516,7 @@ class LinakDpi1cClient:
             started_at = monotonic()
             last_progress_at = started_at
             last_height = self.data.height_cm
+            has_started = False
             while True:
                 completion_reason = self._move_completion_reason(target_cm)
                 if completion_reason is not None:
@@ -528,6 +530,8 @@ class LinakDpi1cClient:
                     last_height is None
                     or abs(current_height - last_height) >= MOVE_PROGRESS_THRESHOLD_CM
                 ):
+                    if last_height is not None:
+                        has_started = True
                     last_height = current_height
                     last_progress_at = now
 
@@ -538,10 +542,14 @@ class LinakDpi1cClient:
                     )
                     break
 
-                if (
-                    now - started_at >= MOVE_START_GRACE
-                    and now - last_progress_at >= MOVE_STALL_TIMEOUT
-                ):
+                if not has_started:
+                    if now - started_at >= MOVE_START_TIMEOUT:
+                        await self._async_abort_move(
+                            "Desk did not start moving toward %.1f cm",
+                            target_cm,
+                        )
+                        break
+                elif now - last_progress_at >= MOVE_STALL_TIMEOUT:
                     await self._async_abort_move(
                         "Desk made no height progress while moving to %.1f cm",
                         target_cm,
