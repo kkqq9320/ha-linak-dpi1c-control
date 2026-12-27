@@ -1,5 +1,3 @@
-"""Coordinator for LINAK DPI1C."""
-
 from __future__ import annotations
 
 import logging
@@ -18,15 +16,12 @@ RECONNECT_INTERVAL = timedelta(seconds=10)
 
 
 class LinakDpi1cCoordinator(DataUpdateCoordinator[LinakDpi1cData]):
-    """Coordinate data from a LINAK DPI1C desk."""
-
     def __init__(
         self,
         hass: HomeAssistant,
         entry: ConfigEntry,
         client: LinakDpi1cClient,
     ) -> None:
-        """Initialize the coordinator."""
         super().__init__(
             hass,
             _LOGGER,
@@ -41,7 +36,6 @@ class LinakDpi1cCoordinator(DataUpdateCoordinator[LinakDpi1cData]):
 
     @property
     def address(self) -> str:
-        """Return the Bluetooth address."""
         return self.client.address
 
     @property
@@ -65,7 +59,6 @@ class LinakDpi1cCoordinator(DataUpdateCoordinator[LinakDpi1cData]):
         return data
 
     async def async_shutdown(self) -> None:
-        """Disconnect the BLE client."""
         self.update_interval = UPDATE_INTERVAL
         await super().async_shutdown()
         await self.client.async_disconnect()

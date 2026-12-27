@@ -1,5 +1,3 @@
-"""BLE client for LINAK DPI1C desks."""
-
 from __future__ import annotations
 
 import asyncio
@@ -87,8 +85,6 @@ class LinakDpi1cError(HomeAssistantError):
 
 @dataclass
 class LinakDpi1cData:
-    """Current state cache for a DPI1C desk."""
-
     height_cm: float | None = None
     raw_height: int | None = None
     height_base_cm: float = BASE_HEIGHT_CM
@@ -109,8 +105,6 @@ class LinakDpi1cData:
 
 
 class LinakDpi1cClient:
-    """High-level BLE client for LINAK DPI1C."""
-
     def __init__(
         self,
         hass: HomeAssistant,
@@ -118,7 +112,6 @@ class LinakDpi1cClient:
         device_name: str,
         data_callback: Callable[[LinakDpi1cData], None] | None = None,
     ) -> None:
-        """Initialize the BLE client."""
         self.hass = hass
         self.address = address
         self.device_name = device_name
@@ -144,7 +137,6 @@ class LinakDpi1cClient:
 
     @property
     def connected(self) -> bool:
-        """Return if the BLE client is connected."""
         return bool(self._client and self._client.is_connected)
 
     @property
@@ -153,7 +145,6 @@ class LinakDpi1cClient:
         return self._released
 
     async def async_disconnect(self) -> None:
-        """Disconnect from the desk and stop any active movement loop."""
         self._invalidate_move_requests()
         async with self._movement_lock:
             self._move_restart_required = False
@@ -183,7 +174,6 @@ class LinakDpi1cClient:
             return await self.async_refresh()
 
     async def async_refresh(self) -> LinakDpi1cData:
-        """Connect and refresh the current desk state."""
         async with self._operation_lock:
             if self._released:
                 raise LinakDpi1cError("Bluetooth connection is disabled")
@@ -219,7 +209,6 @@ class LinakDpi1cClient:
         return self.data
 
     async def async_move_to_height(self, height_cm: float) -> None:
-        """Move the desk to a target height."""
         await self._async_move_to_resolved_height(lambda: height_cm)
 
     async def _async_move_to_resolved_height(
@@ -296,19 +285,16 @@ class LinakDpi1cClient:
                     self._move_setup_interrupt = None
 
     async def async_move_up(self) -> None:
-        """Move toward the configured maximum height."""
         await self._async_move_to_resolved_height(
             lambda: target_max_height_cm(self._height_base_cm)
         )
 
     async def async_move_down(self) -> None:
-        """Move toward the configured minimum height."""
         await self._async_move_to_resolved_height(
             lambda: target_min_height_cm(self._height_base_cm)
         )
 
     async def async_stop(self) -> None:
-        """Stop the desk."""
         self._invalidate_move_requests()
         self._stops_in_progress += 1
         try:
@@ -330,7 +316,6 @@ class LinakDpi1cClient:
             self._reschedule_status_resync()
 
     async def async_save_preset(self, slot: int) -> None:
-        """Save the current height to a preset slot."""
         async with self._movement_lock:
             height = self.data.height_cm
             if height is None:
@@ -345,7 +330,6 @@ class LinakDpi1cClient:
             self._publish()
 
     async def async_delete_preset(self, slot: int) -> None:
-        """Delete a preset slot."""
         async with self._movement_lock:
             await self._write_config(command_delete_preset(slot))
             self.data.preset_raw_heights[slot] = None
@@ -353,7 +337,6 @@ class LinakDpi1cClient:
             self._publish()
 
     async def async_move_to_preset(self, slot: int) -> None:
-        """Move the desk to a stored preset."""
         if self.data.preset_raw_heights[slot] is None:
             raise LinakDpi1cError(f"Preset {slot + 1} is not loaded")
 
@@ -403,7 +386,6 @@ class LinakDpi1cClient:
     async def async_set_keylock(
         self, enabled: bool, mode: int | None = None, timeout: int | None = None
     ) -> None:
-        """Set keylock state and options."""
         if enabled:
             mode = mode if mode is not None else self.data.keylock_mode or 0x01
             timeout = (
@@ -421,15 +403,12 @@ class LinakDpi1cClient:
         await self._write_config_if_connected(command_keylock_read())
 
     async def async_set_keylock_mode(self, mode: int) -> None:
-        """Set keylock mode while preserving the current timeout."""
         await self.async_set_keylock(True, mode=mode, timeout=self.data.keylock_timeout)
 
     async def async_set_keylock_timeout(self, timeout: int) -> None:
-        """Set keylock timeout while preserving the current mode."""
         await self.async_set_keylock(True, mode=self.data.keylock_mode, timeout=timeout)
 
     async def async_set_one_touch(self, enabled: bool) -> None:
-        """Set one-touch drive."""
         await self._write_config(command_set_one_touch(enabled))
         self.data.one_touch_enabled = enabled
         self._publish()
@@ -597,7 +576,6 @@ class LinakDpi1cClient:
                 self._reschedule_status_resync()
 
     def _move_completion_reason(self, target_cm: float) -> str | None:
-        """Return why the current move loop should stop, if it should."""
         current_height = self.data.height_cm
         if current_height is None:
             return None
@@ -693,7 +671,6 @@ class LinakDpi1cClient:
         self._publish()
 
     async def _async_cancel_move_task(self) -> None:
-        """Cancel and await the active movement task."""
         move_task = self._move_task
         self._cancel_move_task()
         if move_task and move_task is not asyncio.current_task():
@@ -763,7 +740,6 @@ class LinakDpi1cClient:
         request_generation: int,
         setup_interrupt: asyncio.Event,
     ) -> bool:
-        """Return whether a target setup was superseded or interrupted."""
         return (
             request_generation != self._move_request_generation
             or setup_interrupt.is_set()
@@ -791,7 +767,6 @@ class LinakDpi1cClient:
         self._refresh_preset_heights()
 
     def _refresh_preset_heights(self) -> None:
-        """Refresh displayed preset heights from stored raw preset values."""
         for slot, raw_height in enumerate(self.data.preset_raw_heights):
             if raw_height is not None:
                 self.data.preset_heights[slot] = round(
