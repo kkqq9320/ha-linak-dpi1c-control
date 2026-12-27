@@ -384,9 +384,7 @@ class LinakDpi1cClient:
             await self._write_config(command_set_current_height(base_height_cm))
             self._set_height_base(base_height_cm)
             raw_height = self.data.raw_height or 0
-            self.data.height_cm = round(
-                self._height_base_cm + raw_height / HEIGHT_SCALE, 1
-            )
+            self.data.height_cm = raw_to_cm(raw_height, self._height_base_cm)
             self.data.target_height_cm = round(self.data.height_cm, 1)
             self._publish()
 
@@ -800,7 +798,7 @@ class LinakDpi1cClient:
         if notification.current_height_cm is not None:
             self._set_height_base(notification.current_height_cm)
             raw_height = self.data.raw_height or 0
-            self.data.height_cm = round(raw_to_cm(raw_height, self._height_base_cm), 1)
+            self.data.height_cm = raw_to_cm(raw_height, self._height_base_cm)
             if not self.data.moving:
                 self.data.target_height_cm = round(self.data.height_cm, 1)
         if notification.preset_slot is not None and 0 <= notification.preset_slot <= 3:

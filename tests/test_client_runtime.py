@@ -353,6 +353,19 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(client.data.height_base_cm, 65.0)
 
+    async def test_apply_measured_height_preserves_raw_height_precision(self) -> None:
+        client = self._client()
+        client._write_config = AsyncMock()
+        client._status_callback(None, bytearray.fromhex("00050000"))
+        await client.async_set_measured_height(72.8)
+        client._status_callback(None, bytearray.fromhex("04050000"))
+
+        await client.async_apply_measured_height()
+
+        self.assertEqual(client.data.height_cm, 72.84)
+        self.assertEqual(client.data.target_height_cm, 72.8)
+        self.assertEqual(client.data.measured_height_cm, 72.8)
+
     async def test_target_waits_for_calibration_base_update(self) -> None:
         client = self._client()
         client.data.moving = False
@@ -453,6 +466,27 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await client._async_cancel_move_task()
 
         client._write_config.assert_not_awaited()
+
+    async def test_same_base_reply_preserves_height_and_saved_preset_raw(self) -> None:
+        client = self._client()
+        client._write_config = AsyncMock()
+        heights = []
+        for _ in range(2):
+            client._status_callback(None, bytearray.fromhex("04050000"))
+            heights.append(client.data.height_cm)
+            client._config_callback(None, bytearray.fromhex("0103017017"))
+            heights.append(client.data.height_cm)
+
+        await client.async_save_preset(0)
+
+        with self.subTest("current height"):
+            self.assertEqual(heights, [72.84] * 4)
+        with self.subTest("saved preset"):
+            client._write_config.assert_awaited_once_with(
+                bytes.fromhex("7f99800001010405")
+            )
+            self.assertEqual(client.data.preset_raw_heights[0], 1284)
+            self.assertEqual(client.data.preset_heights[0], 72.8)
 
     async def test_save_preset_uses_same_raw_value_for_command_and_cache(self) -> None:
         client = self._client()
