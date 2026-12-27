@@ -1291,6 +1291,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.05)
 
         read.assert_not_awaited()
+        self.assertEqual(client.hass.tasks, [])
 
     async def test_status_resync_skipped_while_move_task_runs(self) -> None:
         read = AsyncMock(return_value=bytes.fromhex("d0070000"))
