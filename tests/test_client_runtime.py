@@ -1200,6 +1200,38 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client.data.moving)
         self.assertEqual(client.data.target_height_cm, 81.0)
 
+    async def test_failed_abort_preserves_motion_and_blocks_opposing_move(self) -> None:
+        client = self._client_with_status_read(AsyncMock())
+        client._client.write_gatt_char = AsyncMock()
+        client._write_ctrl.side_effect = client_module.LinakDpi1cError("stop failed")
+        self.addCleanup(client._cancel_status_resync)
+        self.addAsyncCleanup(client._async_cancel_move_task)
+
+        with (
+            patch.object(client_module, "MOVE_START_TIMEOUT", 0),
+            self.assertLogs(client_module._LOGGER, level="ERROR") as logs,
+        ):
+            client._move_task = asyncio.create_task(client._async_move_loop(100.0))
+            client._handle_status(bytes.fromhex("d0076400"))
+            await client._move_task
+
+        client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
+        self.assertIn("LINAK DPI1C movement failed: stop failed", logs.output[0])
+        self.assertEqual(
+            (client.data.speed, client.data.moving, client.data.direction),
+            (1.0, True, "up"),
+        )
+        self.assertEqual(client.data.target_height_cm, 100.0)
+        self.assertIsNotNone(client._status_resync_handle)
+        with self.assertLogs(client_module._LOGGER, level="WARNING"):
+            await client.async_move_to_height(70.0)
+        client._client.write_gatt_char.assert_not_awaited()
+        client._handle_status(bytes.fromhex("d0070000"))
+        await client.async_move_to_height(70.0)
+        client._client.write_gatt_char.assert_awaited_once_with(
+            client_module.MOVE_CHAR_UUID, bytes.fromhex("e803"), response=False
+        )
+
     async def test_abort_clears_speed_before_a_move_in_the_opposite_direction(
         self,
     ) -> None:
