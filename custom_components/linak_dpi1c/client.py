@@ -187,8 +187,9 @@ class LinakDpi1cClient:
                 raise LinakDpi1cError("Bluetooth connection is disabled")
             client = await self._async_client()
             try:
+                notifications_before_read = self._status_notification_count
                 status = await client.read_gatt_char(STATUS_CHAR_UUID)
-                self._handle_status(bytes(status))
+                self._handle_status_read(status, notifications_before_read)
                 await self._write_with_client(
                     client, CONFIG_CHAR_UUID, command_name_read()
                 )
@@ -787,9 +788,8 @@ class LinakDpi1cClient:
 
     @callback
     def _status_callback(self, _sender: Any, data: bytearray) -> None:
-        self._status_notification_count += 1
         try:
-            self._handle_status(bytes(data))
+            self._handle_status(bytes(data), notification=True)
         except ValueError:
             self._log_malformed_notification()
 
@@ -844,8 +844,16 @@ class LinakDpi1cClient:
         self._last_malformed_notification_log = now
         _LOGGER.warning("Ignored malformed LINAK DPI1C Bluetooth notification")
 
-    def _handle_status(self, payload: bytes) -> None:
+    def _handle_status_read(
+        self, payload: bytes | bytearray, notifications_before_read: int
+    ) -> None:
+        if self._status_notification_count == notifications_before_read:
+            self._handle_status(bytes(payload))
+
+    def _handle_status(self, payload: bytes, *, notification: bool = False) -> None:
         status = decode_status_notification(payload, self._height_base_cm)
+        if notification:
+            self._status_notification_count += 1
         self.data.height_cm = status.height_cm
         self.data.raw_height = status.raw_height
         self.data.height_base_cm = self._height_base_cm
@@ -918,14 +926,10 @@ class LinakDpi1cClient:
             except (BleakError, TimeoutError):
                 _LOGGER.debug("LINAK DPI1C status resync read failed")
                 return
-            # A notification or an HA move that arrived during the read is newer than this reply.
-            if (
-                self._status_notification_count != notifications_before_read
-                or self._is_move_task_active()
-            ):
+            if self._is_move_task_active():
                 return
             try:
-                self._handle_status(bytes(status))
+                self._handle_status_read(status, notifications_before_read)
             except ValueError:
                 self._log_malformed_notification()
 
