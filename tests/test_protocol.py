@@ -134,6 +134,11 @@ class LinakDpi1cProtocolTest(unittest.TestCase):
             decode_config_notification(bytes.fromhex("010301401f")).current_height_cm,
             80.0,
         )
+        for payload, height_cm in (("0103010000", 0.0), ("0103016400", 1.0)):
+            with self.subTest(payload=payload):
+                notification = decode_config_notification(bytes.fromhex(payload))
+                self.assertEqual(notification.current_height_cm, height_cm)
+                self.assertIsNone(notification.preset_slot)
         self.assertEqual(
             decode_config_notification(bytes.fromhex("01040101068f")).keylock_mode, 1
         )

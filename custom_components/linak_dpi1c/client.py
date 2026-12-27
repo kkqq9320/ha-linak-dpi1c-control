@@ -383,6 +383,9 @@ class LinakDpi1cClient:
                 raise LinakDpi1cError(
                     "Measured height would produce a calibration outside the supported 0-250 cm range"
                 )
+            if round(base_height_cm, 2) == 0.01:
+                # The desk would report 0.01 cm with the bytes of a cleared preset 2.
+                base_height_cm = 0.02
             await self._write_config(command_set_current_height(base_height_cm))
             self._set_height_base(base_height_cm)
             self.data.height_cm = raw_to_cm(

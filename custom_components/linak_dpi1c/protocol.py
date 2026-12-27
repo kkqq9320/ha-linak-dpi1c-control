@@ -286,7 +286,7 @@ def decode_config_notification(payload: bytes | bytearray) -> ConfigNotification
             raise ValueError("Configuration notification preset is outside desk travel")
         return ConfigNotification(preset_slot=preset_slot, preset_raw=preset_raw)
 
-    if msg_type == 0x03 and len(data) >= 5 and data[4] == 0x00:
+    if msg_type == 0x03 and data[3:5] == b"\x01\x00":
         preset_slot = data[2]
         _validate_slot(preset_slot)
         return ConfigNotification(preset_slot=preset_slot, preset_raw=None)
