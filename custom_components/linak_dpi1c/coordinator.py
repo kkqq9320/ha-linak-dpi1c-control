@@ -35,8 +35,7 @@ class LinakDpi1cCoordinator(DataUpdateCoordinator[LinakDpi1cData]):
             update_interval=UPDATE_INTERVAL,
         )
         self.client = client
-        self._reconnect_soon = False
-        self._reconnecting = False
+        self._quick_refresh_used = False
         self.client._connection_lost_callback = self._handle_connection_lost
         self.client._data_callback = self._handle_client_data
 
@@ -51,31 +50,35 @@ class LinakDpi1cCoordinator(DataUpdateCoordinator[LinakDpi1cData]):
         return self.client.device_name
 
     async def _async_update_data(self) -> LinakDpi1cData:
-        self._reconnecting = self._reconnect_soon
-        self._reconnect_soon = False
+        quick_refresh = self.update_interval == RECONNECT_INTERVAL
+        if quick_refresh:
+            self._quick_refresh_used = True
         self.update_interval = UPDATE_INTERVAL
         try:
-            return await self.client.async_refresh()
+            data = await self.client.async_refresh()
         except LinakDpi1cError as err:
             raise UpdateFailed(str(err)) from err
-        finally:
-            self._reconnecting = False
+        # A quick refresh never allows the next one: a disconnect reported after
+        # it ends would otherwise repeat the ten-second retry without end.
+        if not quick_refresh:
+            self._quick_refresh_used = False
+        return data
 
     async def async_shutdown(self) -> None:
         """Disconnect the BLE client."""
-        self._reconnect_soon = False
+        self.update_interval = UPDATE_INTERVAL
         await super().async_shutdown()
         await self.client.async_disconnect()
 
     @callback
     def _handle_connection_lost(self) -> None:
-        self._reconnect_soon = not self._reconnecting
+        if not self._quick_refresh_used:
+            self.update_interval = RECONNECT_INTERVAL
 
     @callback
     def _handle_client_data(self, data: LinakDpi1cData) -> None:
+        if self.client.released:
+            self._quick_refresh_used = False
         if data.connected or self.client.released:
-            self._reconnect_soon = False
-        self.update_interval = (
-            RECONNECT_INTERVAL if self._reconnect_soon else UPDATE_INTERVAL
-        )
+            self.update_interval = UPDATE_INTERVAL
         self.async_set_updated_data(data)
