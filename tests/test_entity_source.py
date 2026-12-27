@@ -22,8 +22,11 @@ class LinakDpi1cEntitySourceTest(unittest.TestCase):
             with self.subTest(platform=platform, key=key):
                 source = (COMPONENT_PATH / f"{platform}.py").read_text()
                 self.assertRegex(source, rf'\bkey="{key}"')
+                self.assertIn(f'translation_key="{key}"', source)
                 self.assertIn(f'name="{name}"', source)
                 self.assertEqual(name, translations[platform][key]["name"])
+
+        self.assertNotIn("self.entity_id", (COMPONENT_PATH / "entity.py").read_text())
 
         buttons = (COMPONENT_PATH / "button.py").read_text()
         for action in ("save", "delete"):
