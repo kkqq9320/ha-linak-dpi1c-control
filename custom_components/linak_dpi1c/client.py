@@ -110,14 +110,13 @@ class LinakDpi1cClient:
         hass: HomeAssistant,
         address: str,
         device_name: str,
-        data_callback: Callable[[LinakDpi1cData], None] | None = None,
     ) -> None:
         self.hass = hass
         self.address = address
         self.device_name = device_name
         self.data = LinakDpi1cData(name=device_name, target_height_cm=None)
         self._height_base_cm = BASE_HEIGHT_CM
-        self._data_callback = data_callback
+        self._data_callback: Callable[[LinakDpi1cData], None] | None = None
         self._connection_lost_callback: Callable[[], None] | None = None
         self._client: BleakClient | None = None
         self._connection_lock = asyncio.Lock()
@@ -504,10 +503,10 @@ class LinakDpi1cClient:
                 BluetoothScanningMode.ACTIVE,
                 ADDITIONAL_DISCOVERY_TIMEOUT,
             )
-        except (TimeoutError, asyncio.TimeoutError):
+        except TimeoutError:
             return None
 
-        return getattr(service_info, "device", None)
+        return service_info.device
 
     async def _async_move_loop(
         self, target_cm: float, initial_delay: float = 0.0
@@ -562,8 +561,6 @@ class LinakDpi1cClient:
                     command_target_height(target_cm, self._height_base_cm)
                 )
                 await asyncio.sleep(MOVE_COMMAND_INTERVAL)
-        except asyncio.CancelledError:
-            raise
         except LinakDpi1cError as err:
             _LOGGER.error("LINAK DPI1C movement failed: %s", err)
             self._set_stopped()
@@ -812,7 +809,7 @@ class LinakDpi1cClient:
             self.data.height_cm = raw_to_cm(raw_height, self._height_base_cm)
             if not self.data.moving and not self._is_move_task_active():
                 self.data.target_height_cm = round(self.data.height_cm, 1)
-        if notification.preset_slot is not None and 0 <= notification.preset_slot <= 3:
+        if notification.preset_slot is not None:
             self.data.preset_raw_heights[notification.preset_slot] = (
                 notification.preset_raw
             )
@@ -860,7 +857,6 @@ class LinakDpi1cClient:
             self._status_notification_count += 1
         self.data.height_cm = status.height_cm
         self.data.raw_height = status.raw_height
-        self.data.height_base_cm = self._height_base_cm
         self.data.speed = status.speed
         self.data.moving = status.moving
         self.data.direction = status.direction
