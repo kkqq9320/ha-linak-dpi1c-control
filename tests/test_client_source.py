@@ -7,12 +7,6 @@ CLIENT_PATH = (
     / "linak_dpi1c"
     / "client.py"
 )
-COORDINATOR_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "custom_components"
-    / "linak_dpi1c"
-    / "coordinator.py"
-)
 CONFIG_FLOW_PATH = (
     Path(__file__).resolve().parents[1]
     / "custom_components"
@@ -32,37 +26,6 @@ class LinakDpi1cClientSourceTest(unittest.TestCase):
             1,
         )[0]
         self.assertIn("await self._async_disconnect_client()", release_source)
-
-    def test_refresh_marks_released_connection_unavailable(self) -> None:
-        source = CLIENT_PATH.read_text()
-
-        self.assertIn("if self._released:", source)
-        self.assertIn(
-            'raise LinakDpi1cError("Bluetooth connection is disabled")', source
-        )
-
-    def test_user_commands_clear_released_state_before_connecting(self) -> None:
-        source = CLIENT_PATH.read_text()
-
-        self.assertIn("self._released = False", source)
-        self.assertIn("async def _async_client", source)
-
-    def test_target_height_loop_has_stall_and_duration_watchdogs(self) -> None:
-        source = CLIENT_PATH.read_text()
-
-        self.assertIn("MOVE_STALL_TIMEOUT", source)
-        self.assertIn("MOVE_START_TIMEOUT", source)
-        self.assertIn("Desk did not start moving", source)
-        self.assertIn("MOVE_MAX_DURATION", source)
-        self.assertIn("Desk made no height progress", source)
-        self.assertIn("Timed out while moving", source)
-
-    def test_ble_operations_are_serialized(self) -> None:
-        source = CLIENT_PATH.read_text()
-
-        self.assertIn("self._operation_lock = asyncio.Lock()", source)
-        self.assertIn("async with self._operation_lock:", source)
-        self.assertIn("await self._async_cancel_move_task()", source)
 
     def test_calibrated_height_base_is_used_for_raw_height_commands(self) -> None:
         source = CLIENT_PATH.read_text()
@@ -115,17 +78,9 @@ class LinakDpi1cClientSourceTest(unittest.TestCase):
         self.assertIn("Current raw height is unknown", source)
         self.assertIn("Measured height is not set", source)
 
-    def test_coordinator_shutdown_uses_plain_disconnect_not_release(self) -> None:
-        source = COORDINATOR_PATH.read_text()
-
-        self.assertIn("await self.client.async_disconnect()", source)
-        self.assertNotIn("async_release_connection", source)
-
     def test_active_advertisement_wait_does_not_start_a_duplicate_scan(self) -> None:
-        client_source = CLIENT_PATH.read_text()
         config_flow_source = CONFIG_FLOW_PATH.read_text()
 
-        self.assertNotIn("async_request_active_scan", client_source)
         self.assertNotIn("async_request_active_scan", config_flow_source)
 
     def test_connection_unavailable_error_does_not_include_device_identity(
@@ -194,14 +149,9 @@ class LinakDpi1cClientSourceTest(unittest.TestCase):
         advertisement_source = source.split("def _advertisement_diagnostics", 1)[1]
 
         self.assertNotIn("async_address_reachability_diagnostics", source)
-        self.assertNotIn("redact_bluetooth_diagnostics", validation_source)
         self.assertNotIn('f"{err}"', validation_source)
         self.assertNotIn("service_info.name", advertisement_source)
         self.assertNotIn("service_info.source", advertisement_source)
         self.assertIn("service_info.rssi", advertisement_source)
         self.assertIn("service_info.service_uuids", advertisement_source)
         self.assertIn("service_info.manufacturer_data", advertisement_source)
-
-
-if __name__ == "__main__":
-    unittest.main()

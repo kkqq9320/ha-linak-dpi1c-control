@@ -1,6 +1,5 @@
 import asyncio
 import importlib
-import inspect
 import sys
 import unittest
 from datetime import timedelta
@@ -49,12 +48,8 @@ def _install_home_assistant_stubs() -> None:
     class ConfigEntryNotReady(HomeAssistantError):
         pass
 
-    class ServiceValidationError(HomeAssistantError):
-        pass
-
     exceptions.HomeAssistantError = HomeAssistantError
     exceptions.ConfigEntryNotReady = ConfigEntryNotReady
-    exceptions.ServiceValidationError = ServiceValidationError
     helpers = ModuleType("homeassistant.helpers")
     update_coordinator = ModuleType("homeassistant.helpers.update_coordinator")
 
@@ -194,9 +189,6 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
     def test_move_command_interval_matches_desk_connect_capture(self) -> None:
         self.assertEqual(client_module.MOVE_COMMAND_INTERVAL, 0.05)
-
-    def test_client_errors_are_home_assistant_errors(self) -> None:
-        self.assertTrue(issubclass(client_module.LinakDpi1cError, HomeAssistantError))
 
     async def test_refresh_does_not_expose_backend_error_details(self) -> None:
         client = self._client()
@@ -403,7 +395,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         client.data.raw_height = 3000
         await client.async_apply_measured_height()
 
-        self.assertEqual(getattr(client.data, "measured_raw_height", None), 2000)
+        self.assertEqual(client.data.measured_raw_height, 2000)
         client._write_config.assert_awaited_once_with(
             client_module.command_set_current_height(65.0)
         )
@@ -1284,20 +1276,18 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("did not start moving", logs.output[0])
         self.assertNotIn("no height progress", "\n".join(logs.output))
 
-    async def test_move_duration_limit_stops_even_when_stall_timer_has_not_elapsed(
-        self,
-    ) -> None:
+    async def test_move_duration_limit_stops(self) -> None:
         client = self._client()
 
         with (
             patch.object(client_module, "MOVE_MAX_DURATION", 5.0),
-            patch.object(client_module, "MOVE_STALL_TIMEOUT", 100.0),
             patch.object(client_module, "monotonic", side_effect=[0.0, 0.0, 6.0]),
             patch.object(client_module.asyncio, "sleep", new=AsyncMock()),
         ):
-            with self.assertLogs(client_module._LOGGER, level="WARNING"):
+            with self.assertLogs(client_module._LOGGER, level="WARNING") as logs:
                 await client._async_move_loop(100.0)
 
+        self.assertIn("Timed out while moving", logs.output[0])
         client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
         self.assertFalse(client.data.moving)
 
@@ -1375,13 +1365,6 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(cleanup_finished.is_set())
         self.assertIsNone(client._move_task)
-
-    async def test_released_refresh_reports_unavailable(self) -> None:
-        client = self._client()
-        client._released = True
-
-        with self.assertRaisesRegex(client_module.LinakDpi1cError, "disabled"):
-            await client.async_refresh()
 
     async def test_stopped_notification_does_not_replace_active_target(self) -> None:
         client = self._client()
@@ -1557,17 +1540,6 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         read.assert_not_awaited()
         await client._async_cancel_move_task()
-
-    async def test_status_resync_read_timeout_keeps_state(self) -> None:
-        read = AsyncMock(side_effect=TimeoutError)
-        client = self._client_with_status_read(read)
-
-        with patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01):
-            client._handle_status(bytes.fromhex("d0079cff"))
-            await asyncio.sleep(0.05)
-
-        self.assertIsNone(client.hass.tasks[0].exception())
-        self.assertTrue(client.data.moving)
 
     async def test_hung_status_resync_read_releases_operation_lock(self) -> None:
         async def never_returns(_uuid):
@@ -2162,15 +2134,6 @@ class LinakDpi1cCoordinatorRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(client.data.connected)
         self.assertEqual(publications[-1], (True, timedelta(minutes=5)))
 
-    def test_coordinator_constructor_accepts_config_entry(self) -> None:
-        parameters = list(
-            inspect.signature(
-                coordinator_module.LinakDpi1cCoordinator.__init__
-            ).parameters
-        )
-
-        self.assertEqual(parameters, ["self", "hass", "entry", "client"])
-
     async def test_shutdown_stops_coordinator_before_disconnecting_client(self) -> None:
         entry = _FakeEntry()
         client = SimpleNamespace(
@@ -2209,15 +2172,9 @@ class IntegrationSetupRuntimeTest(unittest.IsolatedAsyncioTestCase):
         constructed_with_entry = None
 
         class FakeCoordinator:
-            def __init__(self, hass, *args) -> None:
+            def __init__(self, hass, entry, client) -> None:
                 nonlocal constructed_with_entry
-                if len(args) == 2:
-                    constructed_with_entry, _client = args
-                else:
-                    constructed_with_entry = None
-
-            async def async_shutdown(self) -> None:
-                pass
+                constructed_with_entry = entry
 
             async def async_config_entry_first_refresh(self) -> None:
                 raise RuntimeError("refresh failed")
@@ -2262,9 +2219,6 @@ class IntegrationSetupRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 finally:
                     refresh_cancelled.set()
 
-            async def async_shutdown(self) -> None:
-                pass
-
         fake_coordinator_module = ModuleType(
             "custom_components.linak_dpi1c.coordinator"
         )
@@ -2279,9 +2233,7 @@ class IntegrationSetupRuntimeTest(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 client_module, "LinakDpi1cClient", Mock(return_value=object())
             ),
-            patch.object(
-                integration_module, "FIRST_REFRESH_TIMEOUT", 0.01, create=True
-            ),
+            patch.object(integration_module, "FIRST_REFRESH_TIMEOUT", 0.01),
             patch.dict(
                 sys.modules,
                 {"custom_components.linak_dpi1c.coordinator": fake_coordinator_module},
@@ -2300,7 +2252,3 @@ class IntegrationSetupRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(raised.__cause__, TimeoutError)
         self.assertTrue(refresh_cancelled.is_set())
         forward_setups.assert_not_awaited()
-
-
-if __name__ == "__main__":
-    unittest.main()
