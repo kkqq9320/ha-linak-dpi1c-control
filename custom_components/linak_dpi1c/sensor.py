@@ -82,6 +82,4 @@ class LinakDpi1cSensor(LinakDpi1cEntity, SensorEntity):
 
     @property
     def native_value(self) -> float | str | None:
-        if self.coordinator.data is None:
-            return None
         return self.entity_description.value_fn(self.coordinator.data)

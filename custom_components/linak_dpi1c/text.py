@@ -35,8 +35,6 @@ class LinakDpi1cNameText(LinakDpi1cEntity, TextEntity):
     @property
     def native_value(self) -> str | None:
         """Return the desk name stored in the controller."""
-        if self.coordinator.data is None:
-            return None
         return self.coordinator.data.name
 
     async def async_set_value(self, value: str) -> None:

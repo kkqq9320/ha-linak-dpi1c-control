@@ -65,21 +65,15 @@ class LinakDpi1cTargetHeightNumber(LinakDpi1cEntity, NumberEntity):
     @property
     def native_min_value(self) -> float:
         """Return minimum target height for the current calibration."""
-        if self.coordinator.data is None:
-            return MIN_HEIGHT_CM
         return target_min_height_cm(self.coordinator.data.height_base_cm)
 
     @property
     def native_max_value(self) -> float:
         """Return maximum target height for the current calibration."""
-        if self.coordinator.data is None:
-            return MAX_HEIGHT_CM
         return target_max_height_cm(self.coordinator.data.height_base_cm)
 
     @property
     def native_value(self) -> float | None:
-        if self.coordinator.data is None:
-            return None
         if self.coordinator.data.target_height_cm is not None:
             return self.coordinator.data.target_height_cm
         return self.coordinator.data.height_cm
@@ -93,8 +87,6 @@ class LinakDpi1cMeasuredHeightNumber(LinakDpi1cEntity, NumberEntity):
 
     @property
     def native_value(self) -> float | None:
-        if self.coordinator.data is None:
-            return None
         return self.coordinator.data.measured_height_cm
 
     async def async_set_native_value(self, value: float) -> None:

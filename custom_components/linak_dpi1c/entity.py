@@ -31,8 +31,4 @@ class LinakDpi1cEntity(CoordinatorEntity[LinakDpi1cCoordinator]):
     @property
     def available(self) -> bool:
         """Return whether fresh data can be obtained from the desk."""
-        return (
-            super().available
-            and self.coordinator.data is not None
-            and self.coordinator.data.connected
-        )
+        return super().available and self.coordinator.data.connected
