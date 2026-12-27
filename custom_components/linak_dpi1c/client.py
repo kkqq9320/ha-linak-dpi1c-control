@@ -418,7 +418,7 @@ class LinakDpi1cClient:
             self.data.keylock_mode = mode
             self.data.keylock_timeout = timeout
         self._publish()
-        await self._write_config(command_keylock_read())
+        await self._write_config_if_connected(command_keylock_read())
 
     async def async_set_keylock_mode(self, mode: int) -> None:
         """Set keylock mode while preserving the current timeout."""
@@ -433,7 +433,7 @@ class LinakDpi1cClient:
         await self._write_config(command_set_one_touch(enabled))
         self.data.one_touch_enabled = enabled
         self._publish()
-        await self._write_config(command_one_touch_read())
+        await self._write_config_if_connected(command_one_touch_read())
 
     async def async_set_name(self, name: str) -> None:
         """Set the desk name stored on the controller."""
@@ -441,7 +441,7 @@ class LinakDpi1cClient:
         await self._write_config(command_name_write(normalized_name))
         self.data.name = normalized_name
         self._publish()
-        await self._write_config(command_name_read())
+        await self._write_config_if_connected(command_name_read())
 
     async def _async_client(self) -> BleakClient:
         async with self._connection_lock:
@@ -656,6 +656,12 @@ class LinakDpi1cClient:
 
     async def _write_config(self, payload: bytes) -> None:
         await self._write(CONFIG_CHAR_UUID, payload)
+
+    async def _write_config_if_connected(self, payload: bytes) -> None:
+        async with self._operation_lock:
+            client = self._client
+            if client and client.is_connected:
+                await self._write_with_client(client, CONFIG_CHAR_UUID, payload)
 
     async def _write_move(self, payload: bytes) -> None:
         await self._write(MOVE_CHAR_UUID, payload)
