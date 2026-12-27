@@ -1025,6 +1025,44 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             written_payloads,
         )
 
+    async def test_stop_clears_speed_before_a_move_in_the_opposite_direction(self) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(is_connected=True, write_gatt_char=AsyncMock())
+        self.addCleanup(client._cancel_status_resync)
+        self.addAsyncCleanup(client._async_cancel_move_task)
+        client._status_callback(None, bytearray.fromhex("d0076400"))
+
+        await client.async_stop()
+        await client.async_move_to_height(70.0)
+
+        client._client.write_gatt_char.assert_awaited_once_with(
+            client_module.MOVE_CHAR_UUID, bytes.fromhex("e803"), response=False
+        )
+        self.assertEqual(
+            (client.data.speed, client.data.moving, client.data.direction),
+            (0.0, False, "stopped"),
+        )
+
+    async def test_panel_motion_after_stop_cancels_an_opposing_move(self) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(is_connected=True, write_gatt_char=AsyncMock())
+        self.addCleanup(client._cancel_status_resync)
+        self.addAsyncCleanup(client._async_cancel_move_task)
+        client._status_callback(None, bytearray.fromhex("d0076400"))
+
+        await client.async_stop()
+        await client.async_move_to_height(70.0)
+        move_task = client._move_task
+        self.assertIsNotNone(move_task)
+        with self.assertLogs(client_module.__name__, level="WARNING"):
+            client._status_callback(None, bytearray.fromhex("da076400"))
+        with self.assertRaises(asyncio.CancelledError):
+            await move_task
+
+        self.assertFalse(client._is_move_task_active())
+        self.assertEqual((client.data.speed, client.data.direction), (1.0, "up"))
+        self.assertTrue(client.data.moving)
+
     async def test_move_waits_past_stall_timeout_for_desk_to_start(self) -> None:
         client = self._client()
 
@@ -1095,6 +1133,25 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(client.data.moving)
         self.assertEqual(client.data.target_height_cm, 81.0)
+
+    async def test_abort_clears_speed_before_a_move_in_the_opposite_direction(self) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(is_connected=True, write_gatt_char=AsyncMock())
+        self.addCleanup(client._cancel_status_resync)
+        self.addAsyncCleanup(client._async_cancel_move_task)
+        client._status_callback(None, bytearray.fromhex("d0076400"))
+
+        with self.assertLogs(client_module.__name__, level="WARNING"):
+            await client._async_abort_move("Timed out while moving to %.1f cm", 100.0)
+        await client.async_move_to_height(70.0)
+
+        client._client.write_gatt_char.assert_awaited_once_with(
+            client_module.MOVE_CHAR_UUID, bytes.fromhex("e803"), response=False
+        )
+        self.assertEqual(
+            (client.data.speed, client.data.moving, client.data.direction),
+            (0.0, False, "stopped"),
+        )
 
     async def test_first_known_height_does_not_count_as_movement_start(self) -> None:
         client = self._client()
