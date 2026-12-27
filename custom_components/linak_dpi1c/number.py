@@ -15,8 +15,6 @@ from .entity import LinakDpi1cEntity
 from .protocol import (
     CURRENT_HEIGHT_MAX_CM,
     CURRENT_HEIGHT_MIN_CM,
-    MAX_HEIGHT_CM,
-    MIN_HEIGHT_CM,
     target_max_height_cm,
     target_min_height_cm,
 )
@@ -25,8 +23,6 @@ TARGET_HEIGHT_DESCRIPTION = NumberEntityDescription(
     key="target_height",
     translation_key="target_height",
     name="Target height",
-    native_min_value=MIN_HEIGHT_CM,
-    native_max_value=MAX_HEIGHT_CM,
     native_step=0.1,
     native_unit_of_measurement=UnitOfLength.CENTIMETERS,
     mode=NumberMode.SLIDER,

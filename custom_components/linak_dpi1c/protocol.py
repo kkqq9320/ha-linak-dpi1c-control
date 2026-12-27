@@ -23,7 +23,6 @@ PHYSICAL_STOP_OFFSET_CM = 0.5
 STOPPED_SPEED_THRESHOLD = 0.1
 
 LINAK_DPI1C_SERVICE_UUID = "99fa0001-338a-1024-8a49-009c0215f78a"
-LINAK_MANUFACTURER_ID = 0x00A4
 LINAK_LOCAL_NAMES = ("DESKER",)
 CTRL_CHAR_UUID = "99fa0002-338a-1024-8a49-009c0215f78a"
 CONFIG_CHAR_UUID = "99fa0011-338a-1024-8a49-009c0215f78a"
@@ -66,24 +65,18 @@ class ConfigNotification:
     one_touch_enabled: bool | None = None
 
     @property
-    def preset_height_cm(self) -> float | None:
-        if self.preset_raw is None:
-            return None
-        return raw_to_cm(self.preset_raw)
-
-    @property
     def keylock_enabled(self) -> bool | None:
         if self.keylock_mode is None:
             return None
         return self.keylock_mode != 0
 
 
-def target_min_height_cm(base_height_cm: float = BASE_HEIGHT_CM) -> float:
+def target_min_height_cm(base_height_cm: float) -> float:
     """Return the displayed minimum target height for the calibrated base."""
     return base_height_cm
 
 
-def target_max_height_cm(base_height_cm: float = BASE_HEIGHT_CM) -> float:
+def target_max_height_cm(base_height_cm: float) -> float:
     """Return the displayed maximum target height for the calibrated base."""
     return base_height_cm + HEIGHT_TRAVEL_CM
 
@@ -97,13 +90,7 @@ def raw_to_cm(raw_height: int, base_height_cm: float = BASE_HEIGHT_CM) -> float:
     return base_height_cm + raw_height / HEIGHT_SCALE
 
 
-def current_height_cm_to_raw(height_cm: float) -> int:
-    """Convert a display height calibration value to the DPI1C raw value."""
-    bounded = min(max(height_cm, CURRENT_HEIGHT_MIN_CM), CURRENT_HEIGHT_MAX_CM)
-    return int(round(bounded * HEIGHT_SCALE))
-
-
-def _raw_bytes(height_cm: float, base_height_cm: float = BASE_HEIGHT_CM) -> bytes:
+def _raw_bytes(height_cm: float, base_height_cm: float) -> bytes:
     return cm_to_raw(height_cm, base_height_cm).to_bytes(2, "little")
 
 
@@ -202,8 +189,8 @@ def command_set_current_height(height_cm: float) -> bytes:
             f"Current-height calibration must be between {CURRENT_HEIGHT_MIN_CM:.1f} "
             f"and {CURRENT_HEIGHT_MAX_CM:.1f} cm"
         )
-    return bytes((0x7F, 0x81, 0x80, 0x01)) + current_height_cm_to_raw(
-        height_cm
+    return bytes((0x7F, 0x81, 0x80, 0x01)) + int(
+        round(height_cm * HEIGHT_SCALE)
     ).to_bytes(2, "little")
 
 
@@ -238,12 +225,7 @@ def command_keylock_read() -> bytes:
 
 
 def command_set_keylock(mode: int, timeout: int) -> bytes:
-    if mode not in {
-        0,
-        KEYLOCK_MODE_DOUBLE_TAP_SECOND_PRESS,
-        KEYLOCK_MODE_DOUBLE_TAP,
-        KEYLOCK_MODE_CONNECT_DOUBLE_TAP_TILT,
-    }:
+    if mode not in KEYLOCK_MODES:
         raise ValueError(f"Unsupported keylock mode: {mode}")
     if mode == 0:
         timeout = 0
