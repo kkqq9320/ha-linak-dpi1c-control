@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
-FIRST_REFRESH_TIMEOUT = 10.0
+# Allow time for Bluetooth discovery, connection setup, and the first reads.
+FIRST_REFRESH_TIMEOUT = 60.0
 
 
 async def async_setup_entry(hass, entry) -> bool:

@@ -1786,6 +1786,17 @@ class LinakDpi1cCoordinatorRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
 
 class IntegrationSetupRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    def test_first_refresh_timeout_covers_discovery_connection_and_reads(self) -> None:
+        connection_timeout = 20.0
+        first_reads_margin = 10.0
+
+        self.assertGreaterEqual(
+            integration_module.FIRST_REFRESH_TIMEOUT,
+            client_module.ADDITIONAL_DISCOVERY_TIMEOUT
+            + connection_timeout
+            + first_reads_margin,
+        )
+
     async def test_first_refresh_failure_passes_entry_and_skips_platforms(self) -> None:
         constructed_with_entry = None
 
