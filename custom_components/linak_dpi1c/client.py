@@ -123,9 +123,9 @@ class LinakDpi1cClient:
         self.address = address
         self.device_name = device_name
         self.data = LinakDpi1cData(name=device_name, target_height_cm=None)
-        self.connection_lost = False
         self._height_base_cm = BASE_HEIGHT_CM
         self._data_callback = data_callback
+        self._connection_lost_callback: Callable[[], None] | None = None
         self._client: BleakClient | None = None
         self._connection_lock = asyncio.Lock()
         self._operation_lock = asyncio.Lock()
@@ -483,7 +483,6 @@ class LinakDpi1cClient:
             except asyncio.CancelledError:
                 await self._async_disconnect_client()
                 raise
-            self.connection_lost = False
             self.data.connected = True
             self._publish()
             return client
@@ -668,7 +667,6 @@ class LinakDpi1cClient:
         """Disconnect the current client while the connection lock is held."""
         client = self._client
         self._client = None
-        self.connection_lost = False
         if client:
             try:
                 await client.disconnect()
@@ -792,7 +790,12 @@ class LinakDpi1cClient:
         if self._client is not client:
             return
         self._client = None
-        self.connection_lost = self.data.connected and not self._released
+        if (
+            self.data.connected
+            and not self._released
+            and self._connection_lost_callback
+        ):
+            self._connection_lost_callback()
         self.data.connected = False
         self._cancel_move_task()
         self._cancel_status_resync()

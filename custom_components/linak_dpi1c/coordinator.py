@@ -35,6 +35,9 @@ class LinakDpi1cCoordinator(DataUpdateCoordinator[LinakDpi1cData]):
             update_interval=UPDATE_INTERVAL,
         )
         self.client = client
+        self._reconnect_soon = False
+        self._reconnecting = False
+        self.client._connection_lost_callback = self._handle_connection_lost
         self.client._data_callback = self._handle_client_data
 
     @property
@@ -48,21 +51,31 @@ class LinakDpi1cCoordinator(DataUpdateCoordinator[LinakDpi1cData]):
         return self.client.device_name
 
     async def _async_update_data(self) -> LinakDpi1cData:
-        self.client.connection_lost = False
+        self._reconnecting = self._reconnect_soon
+        self._reconnect_soon = False
         self.update_interval = UPDATE_INTERVAL
         try:
             return await self.client.async_refresh()
         except LinakDpi1cError as err:
             raise UpdateFailed(str(err)) from err
+        finally:
+            self._reconnecting = False
 
     async def async_shutdown(self) -> None:
         """Disconnect the BLE client."""
+        self._reconnect_soon = False
         await super().async_shutdown()
         await self.client.async_disconnect()
 
     @callback
+    def _handle_connection_lost(self) -> None:
+        self._reconnect_soon = not self._reconnecting
+
+    @callback
     def _handle_client_data(self, data: LinakDpi1cData) -> None:
+        if data.connected or self.client.released:
+            self._reconnect_soon = False
         self.update_interval = (
-            RECONNECT_INTERVAL if self.client.connection_lost else UPDATE_INTERVAL
+            RECONNECT_INTERVAL if self._reconnect_soon else UPDATE_INTERVAL
         )
         self.async_set_updated_data(data)

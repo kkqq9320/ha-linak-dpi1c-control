@@ -1519,6 +1519,70 @@ class LinakDpi1cCoordinatorRuntimeTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(coordinator.update_interval, timedelta(minutes=5))
 
+        replacement = self._connect_fake_client(coordinator)
+        client._disconnected_callback(replacement)
+        self.assertEqual(publications[-1], (False, timedelta(seconds=10)))
+
+    async def _drop_during_status_read(self, coordinator) -> None:
+        client = coordinator.client
+        client._async_ble_device = AsyncMock(return_value=object())
+        ble_client = _fake_ble_client()
+
+        async def read_status(_characteristic):
+            ble_client.is_connected = False
+            client._disconnected_callback(ble_client)
+            raise client_module.BleakError("Disconnected")
+
+        ble_client.read_gatt_char = read_status
+        with (
+            patch.object(
+                client_module,
+                "establish_connection",
+                AsyncMock(return_value=ble_client),
+            ),
+            self.assertRaisesRegex(coordinator_module.UpdateFailed, "read desk status"),
+        ):
+            await coordinator._async_update_data()
+
+    async def test_loss_during_quick_refresh_restores_normal_interval(self) -> None:
+        coordinator, publications = self._coordinator()
+        ble_client = self._connect_fake_client(coordinator)
+        coordinator.client._disconnected_callback(ble_client)
+        self.assertEqual(publications[-1], (False, timedelta(seconds=10)))
+
+        await self._drop_during_status_read(coordinator)
+
+        self.assertEqual(coordinator.update_interval, timedelta(minutes=5))
+
+    async def test_failed_resume_preserves_pending_quick_refresh(self) -> None:
+        coordinator, publications = self._coordinator()
+        client = coordinator.client
+        ble_client = self._connect_fake_client(coordinator)
+        client._disconnected_callback(ble_client)
+        client._async_ble_device = AsyncMock(return_value=object())
+        replacement = _fake_ble_client()
+        replacement.start_notify.side_effect = client_module.BleakError("Disconnected")
+
+        with (
+            patch.object(
+                client_module,
+                "establish_connection",
+                AsyncMock(return_value=replacement),
+            ),
+            self.assertRaises(client_module.LinakDpi1cError),
+        ):
+            await client.async_resume_connection()
+
+        self.assertEqual(len(publications), 2)
+        self.assertEqual(publications[-1], (False, timedelta(seconds=10)))
+
+    async def test_loss_during_regular_refresh_requests_quick_refresh(self) -> None:
+        coordinator, _ = self._coordinator()
+
+        await self._drop_during_status_read(coordinator)
+
+        self.assertEqual(coordinator.update_interval, timedelta(seconds=10))
+
     async def test_release_and_shutdown_publish_with_normal_interval(self) -> None:
         for action in ("release", "shutdown"):
             for already_disconnected in (False, True):
@@ -1582,8 +1646,10 @@ class LinakDpi1cCoordinatorRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(publications[0], (False, timedelta(seconds=10)))
         self.assertEqual(set(publications[1:]), {(True, timedelta(minutes=5))})
 
+        publication_count = len(publications)
         client._disconnected_callback(old_client)
 
+        self.assertEqual(len(publications), publication_count)
         self.assertTrue(client.data.connected)
         self.assertEqual(publications[-1], (True, timedelta(minutes=5)))
 
