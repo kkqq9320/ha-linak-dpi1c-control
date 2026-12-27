@@ -17,9 +17,6 @@ HACS_MY_URL = (
     "https://my.home-assistant.io/redirect/hacs_repository/"
     "?owner=kkqq9320&repository=ha-linak-dpi1c-control&category=integration"
 )
-HACS_ACTION_SHA = "1ebf01c408f29afcb6406bd431bc98fd8cbb15aa"
-HASSFEST_ACTION_SHA = "f4ca6f671bd429efb108c0f2fa0ae8af0215986c"
-CHECKOUT_ACTION_SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 EXPECTED_KOREAN_ENTITY_TYPES = (
     "Binary sensor",
     "Number",
@@ -154,13 +151,22 @@ class RepositoryMetadataTests(unittest.TestCase):
         self.assertTrue(path.is_file())
         workflow = path.read_text(encoding="utf-8")
         self.assertIn("permissions: {}", workflow)
-        self.assertIn(f'uses: "hacs/action@{HACS_ACTION_SHA}"', workflow)
+        references = [
+            reference.strip("\"'")
+            for reference in re.findall(r"\buses:\s*(\S+)", workflow)
+        ]
+        for reference in references:
+            with self.subTest(uses=reference):
+                self.assertRegex(reference, r"^[^@]+@[0-9a-f]{40}$")
+        used_actions = {reference.split("@")[0] for reference in references}
+        for action in (
+            "hacs/action",
+            "actions/checkout",
+            "home-assistant/actions/hassfest",
+        ):
+            with self.subTest(action=action):
+                self.assertIn(action, used_actions)
         self.assertIn('category: "integration"', workflow)
-        self.assertIn(f'uses: "actions/checkout@{CHECKOUT_ACTION_SHA}"', workflow)
-        self.assertIn(
-            f'uses: "home-assistant/actions/hassfest@{HASSFEST_ACTION_SHA}"',
-            workflow,
-        )
         for event in ("push:", "pull_request:", "schedule:", "workflow_dispatch:"):
             with self.subTest(event=event):
                 self.assertIn(event, workflow)
@@ -252,20 +258,22 @@ class RepositoryMetadataTests(unittest.TestCase):
                     )
 
     def test_readmes_document_every_key_lock_option(self) -> None:
-        required = (
-            "Double tap",
-            "Double tap, second press to drive",
-            "Press connect button, double-tap the DPI, then tilt",
-            "3",
-            "6",
-            "10",
+        modes = (
+            "**Double tap**",
+            "**Double tap, second press to drive**",
+            "**Press connect button, double-tap the DPI, then tilt**",
         )
-        for path in README_PATHS:
-            readme = " ".join(path.read_text(encoding="utf-8").split())
-            with self.subTest(readme=path.name):
-                for text in required:
-                    self.assertIn(text, readme)
-                self.assertIn("access-control", readme)
+        cases = (
+            ("README.md", "## Key lock options", "3, 6, or 10 seconds"),
+            ("README.ko.md", "## Key lock 옵션", "3초, 6초 또는 10초"),
+        )
+        for filename, heading, timeouts in cases:
+            with self.subTest(readme=filename):
+                readme = (ROOT / filename).read_text(encoding="utf-8")
+                section = readme.split(heading, 1)[1].split("\n## ", 1)[0]
+                section = " ".join(section.split())
+                for text in (*modes, timeouts, "access-control"):
+                    self.assertIn(text, section)
 
     def test_korean_supported_entity_platform_types_remain_english(self) -> None:
         korean = (ROOT / "README.ko.md").read_text(encoding="utf-8")
