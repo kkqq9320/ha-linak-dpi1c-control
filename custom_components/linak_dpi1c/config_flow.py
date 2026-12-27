@@ -6,13 +6,10 @@ from typing import Any
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.components import bluetooth
-from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
-
-try:
-    from homeassistant.components.bluetooth import BluetoothScanningMode
-except ImportError:
-    BluetoothScanningMode = None  # type: ignore[assignment]
-
+from homeassistant.components.bluetooth import (
+    BluetoothScanningMode,
+    BluetoothServiceInfoBleak,
+)
 from homeassistant.helpers import device_registry as dr
 
 from .bluetooth_helpers import (
@@ -143,7 +140,7 @@ class LinakDpi1cConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         process_advertisements = getattr(
             bluetooth, "async_process_advertisements", None
         )
-        if process_advertisements is None or BluetoothScanningMode is None:
+        if process_advertisements is None:
             return False
 
         try:
@@ -164,11 +161,9 @@ class LinakDpi1cConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     def _address_looks_like_dpi1c(self, address: str) -> bool:
         """Return true if cached advertisement data matches DPI1C, or is absent."""
-        last_service_info = getattr(bluetooth, "async_last_service_info", None)
-        if last_service_info is None:
-            return True
-
-        service_info = last_service_info(self.hass, address, connectable=True)
+        service_info = bluetooth.async_last_service_info(
+            self.hass, address, connectable=True
+        )
         if service_info is None:
             return True
 
@@ -179,14 +174,9 @@ class LinakDpi1cConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
     def _advertisement_diagnostics(self, address: str) -> str:
-        last_service_info = getattr(bluetooth, "async_last_service_info", None)
-        if last_service_info is None:
-            return "latest advertisement API is not available"
-
-        service_info = last_service_info(self.hass, address, connectable=True)
-        if service_info is None:
-            return "no latest connectable advertisement"
-
+        service_info = bluetooth.async_last_service_info(
+            self.hass, address, connectable=True
+        )
         return (
             f"rssi={service_info.rssi}, service_uuids={service_info.service_uuids}, "
             f"manufacturer_ids={list(service_info.manufacturer_data)}"
