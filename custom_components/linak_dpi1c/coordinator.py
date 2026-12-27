@@ -13,6 +13,9 @@ from .client import LinakDpi1cClient, LinakDpi1cData, LinakDpi1cError
 
 _LOGGER = logging.getLogger(__name__)
 
+UPDATE_INTERVAL = timedelta(minutes=5)
+RECONNECT_INTERVAL = timedelta(seconds=10)
+
 
 class LinakDpi1cCoordinator(DataUpdateCoordinator[LinakDpi1cData]):
     """Coordinate data from a LINAK DPI1C desk."""
@@ -29,7 +32,7 @@ class LinakDpi1cCoordinator(DataUpdateCoordinator[LinakDpi1cData]):
             _LOGGER,
             config_entry=entry,
             name=client.device_name,
-            update_interval=timedelta(minutes=5),
+            update_interval=UPDATE_INTERVAL,
         )
         self.client = client
         self.client._data_callback = self._handle_client_data
@@ -45,6 +48,8 @@ class LinakDpi1cCoordinator(DataUpdateCoordinator[LinakDpi1cData]):
         return self.client.device_name
 
     async def _async_update_data(self) -> LinakDpi1cData:
+        self.client.connection_lost = False
+        self.update_interval = UPDATE_INTERVAL
         try:
             return await self.client.async_refresh()
         except LinakDpi1cError as err:
@@ -57,4 +62,7 @@ class LinakDpi1cCoordinator(DataUpdateCoordinator[LinakDpi1cData]):
 
     @callback
     def _handle_client_data(self, data: LinakDpi1cData) -> None:
+        self.update_interval = (
+            RECONNECT_INTERVAL if self.client.connection_lost else UPDATE_INTERVAL
+        )
         self.async_set_updated_data(data)

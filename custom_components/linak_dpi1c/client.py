@@ -123,6 +123,7 @@ class LinakDpi1cClient:
         self.address = address
         self.device_name = device_name
         self.data = LinakDpi1cData(name=device_name, target_height_cm=None)
+        self.connection_lost = False
         self._height_base_cm = BASE_HEIGHT_CM
         self._data_callback = data_callback
         self._client: BleakClient | None = None
@@ -458,27 +459,31 @@ class LinakDpi1cClient:
                 )
 
             try:
-                self._client = await establish_connection(
+                client = await establish_connection(
                     BleakClient,
                     ble_device,
                     MODEL,
                     disconnected_callback=self._disconnected_callback,
                     **linak_connection_options(),
                 )
-                await self._client.start_notify(STATUS_CHAR_UUID, self._status_callback)
-                await self._client.start_notify(CONFIG_CHAR_UUID, self._config_callback)
-                await self._client.write_gatt_char(
+                self.data.connected = False
+                self._client = client
+                await client.start_notify(STATUS_CHAR_UUID, self._status_callback)
+                await client.start_notify(CONFIG_CHAR_UUID, self._config_callback)
+                await client.write_gatt_char(
                     CONFIG_CHAR_UUID, command_name_read(), response=False
                 )
-                await self._client.write_gatt_char(
+                await client.write_gatt_char(
                     CONFIG_CHAR_UUID, command_current_height_read(), response=False
                 )
-                await self._client.write_gatt_char(
+                await client.write_gatt_char(
                     CONFIG_CHAR_UUID, command_keylock_read(), response=False
                 )
-                await self._client.write_gatt_char(
+                await client.write_gatt_char(
                     CONFIG_CHAR_UUID, command_one_touch_read(), response=False
                 )
+                if self._client is not client or not client.is_connected:
+                    raise BleakError("Bluetooth connection closed during setup")
             except (BleakError, TimeoutError):
                 await self._async_disconnect_client()
                 raise LinakDpi1cError(
@@ -487,9 +492,10 @@ class LinakDpi1cClient:
             except asyncio.CancelledError:
                 await self._async_disconnect_client()
                 raise
+            self.connection_lost = False
             self.data.connected = True
             self._publish()
-            return self._client
+            return client
 
     async def _async_ble_device(self) -> Any:
         """Return a connectable BLEDevice for the desk, requesting an active scan if needed."""
@@ -672,6 +678,7 @@ class LinakDpi1cClient:
         """Disconnect the current client while the connection lock is held."""
         client = self._client
         self._client = None
+        self.connection_lost = False
         if client:
             try:
                 await client.disconnect()
@@ -789,9 +796,11 @@ class LinakDpi1cClient:
 
     @callback
     def _disconnected_callback(self, client: BleakClient) -> None:
-        """Handle an unexpected or requested BLE disconnect."""
-        if self._client is client:
-            self._client = None
+        """Handle an unexpected BLE disconnect for the current client."""
+        if self._client is not client:
+            return
+        self._client = None
+        self.connection_lost = self.data.connected and not self._released
         self.data.connected = False
         self._cancel_move_task()
         self._cancel_status_resync()
