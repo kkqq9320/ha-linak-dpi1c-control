@@ -1577,6 +1577,51 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             wrote_before_releasing_read, "Stop was blocked by a status read"
         )
 
+    async def test_slow_panel_stop_keeps_resync_out_of_stop_writes(self) -> None:
+        read = AsyncMock(return_value=bytes.fromhex("d0070000"))
+        client = self._client_with_status_read(read)
+        del client._write_ctrl
+        del client._write_move
+        writes = []
+
+        async def write(characteristic, payload, **_kwargs):
+            writes.append(payload)
+            if characteristic == client_module.CTRL_CHAR_UUID:
+                client._status_callback(None, bytearray.fromhex("d0076400"))
+                await asyncio.sleep(0.05)
+
+        client._client.write_gatt_char = AsyncMock(side_effect=write)
+        with patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01):
+            await client.async_stop()
+
+        read.assert_not_awaited()
+        self.assertEqual(
+            writes,
+            [
+                bytes.fromhex("ff00"),
+                bytes.fromhex("0208"),
+                client_module.command_heartbeat(),
+            ],
+        )
+
+    async def test_overlapping_stops_reschedule_only_after_last_stop(self) -> None:
+        client = self._client()
+        self.addCleanup(client._cancel_status_resync)
+        client._write_ctrl.side_effect = client_module.LinakDpi1cError("stop failed")
+        async with client._movement_lock:
+            first = asyncio.create_task(client.async_stop())
+            second = asyncio.create_task(client.async_stop())
+            await asyncio.sleep(0)
+            second.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await second
+            pending_timer = client._status_resync_handle
+
+        with self.assertRaisesRegex(client_module.LinakDpi1cError, "stop failed"):
+            await first
+        self.assertIsNone(pending_timer)
+        self.assertIsNotNone(client._status_resync_handle)
+
     async def test_failed_stop_reschedules_silent_moving_status(self) -> None:
         read = AsyncMock(
             side_effect=[
