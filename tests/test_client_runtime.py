@@ -1852,6 +1852,40 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         client._config_callback(None, bytearray.fromhex("0103020100"))
         self.assertIsNone(client.data.preset_heights[2])
 
+    async def test_low_calibration_reply_is_not_a_cleared_preset(self) -> None:
+        client = self._client()
+        del client._write_move
+        client._client = _fake_ble_client()
+        self._record_dormant_move_tasks(client)
+        client._handle_status(bytes.fromhex("a00f0000"))
+        client._config_callback(None, bytearray.fromhex("0105010000d007"))
+
+        client._config_callback(None, bytearray.fromhex("0103016400"))
+
+        self.assertEqual(client.data.height_base_cm, 1.0)
+        self.assertEqual(client.data.preset_raw_heights[1], 2000)
+        await client.async_move_to_height(61.0)
+        self.assertEqual(
+            _move_payloads(
+                call.args for call in client._client.write_gatt_char.await_args_list
+            )[-1],
+            (6000).to_bytes(2, "little"),
+        )
+
+    async def test_calibration_never_writes_the_cleared_preset_bytes(self) -> None:
+        client = self._client()
+        client._write_config = AsyncMock()
+        client.data.moving = False
+        client.data.raw_height = 1229
+
+        await client.async_set_measured_height(12.3)
+        await client.async_apply_measured_height()
+
+        client._write_config.assert_awaited_once_with(
+            client_module.command_set_current_height(0.02)
+        )
+        self.assertEqual(client.data.height_base_cm, 0.02)
+
     async def test_saved_and_deleted_preset_heights(self) -> None:
         client = self._client()
         client._set_height_base(65.0)
