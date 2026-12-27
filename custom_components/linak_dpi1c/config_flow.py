@@ -78,7 +78,6 @@ class LinakDpi1cConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if not looks_like_linak_advertisement(
             discovery_info.name,
             discovery_info.service_uuids,
-            discovery_info.manufacturer_data,
         ):
             return self.async_abort(reason="not_linak_dpi1c")
         if not discovery_info.connectable:
@@ -170,7 +169,6 @@ class LinakDpi1cConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return looks_like_linak_advertisement(
             service_info.name,
             service_info.service_uuids,
-            service_info.manufacturer_data,
         )
 
     def _advertisement_diagnostics(self, address: str) -> str:

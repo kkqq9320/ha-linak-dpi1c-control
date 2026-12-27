@@ -18,12 +18,12 @@ class LinakDpi1cEntity(CoordinatorEntity[LinakDpi1cCoordinator]):
     ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
-        self._attr_unique_id = f"{coordinator.address}_{description.key}"
+        self._attr_unique_id = f"{coordinator.client.address}_{description.key}"
         self._attr_translation_key = description.translation_key
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, coordinator.address)},
-            connections={(dr.CONNECTION_BLUETOOTH, coordinator.address)},
-            name=coordinator.device_name,
+            identifiers={(DOMAIN, coordinator.client.address)},
+            connections={(dr.CONNECTION_BLUETOOTH, coordinator.client.address)},
+            name=coordinator.client.device_name,
             manufacturer=MANUFACTURER,
             model=MODEL,
         )

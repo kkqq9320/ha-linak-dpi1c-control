@@ -34,15 +34,6 @@ class LinakDpi1cCoordinator(DataUpdateCoordinator[LinakDpi1cData]):
         self.client._connection_lost_callback = self._handle_connection_lost
         self.client._data_callback = self._handle_client_data
 
-    @property
-    def address(self) -> str:
-        return self.client.address
-
-    @property
-    def device_name(self) -> str:
-        """Return the configured HA device name."""
-        return self.client.device_name
-
     async def _async_update_data(self) -> LinakDpi1cData:
         quick_refresh = self.update_interval == RECONNECT_INTERVAL
         if quick_refresh:

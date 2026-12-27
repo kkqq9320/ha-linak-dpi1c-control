@@ -1733,6 +1733,15 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     ],
                 )
 
+    async def test_set_name_over_the_controller_limit_writes_nothing(self) -> None:
+        client = self._client()
+        client._write_config = AsyncMock()
+
+        with self.assertRaises(ValueError):
+            await client.async_set_name("1234567890123")
+
+        client._write_config.assert_not_awaited()
+
 
 class LinakDpi1cCoordinatorRuntimeTest(unittest.IsolatedAsyncioTestCase):
     def _coordinator(self):

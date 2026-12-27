@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from typing import Any
 
 from .protocol import LINAK_DPI1C_SERVICE_UUID, LINAK_LOCAL_NAMES
@@ -15,7 +15,6 @@ def has_linak_service(service_uuids: Iterable[str]) -> bool:
 def looks_like_linak_advertisement(
     name: str | None,
     service_uuids: Iterable[str],
-    manufacturer_data: Mapping[int, bytes],
 ) -> bool:
     if has_linak_service(service_uuids):
         return True
