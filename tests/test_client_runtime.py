@@ -1309,6 +1309,71 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client._operation_lock.locked())
         self.assertTrue(client.data.moving)
 
+    async def test_stop_cancels_hung_resync_before_writing(self) -> None:
+        read_started = asyncio.Event()
+        release_read = asyncio.Event()
+        read_finished = asyncio.Event()
+        stop_written = asyncio.Event()
+
+        async def hung_read(_uuid):
+            read_started.set()
+            try:
+                await release_read.wait()
+                return bytes.fromhex("d0070000")
+            finally:
+                read_finished.set()
+
+        async def write_gatt_char(characteristic, payload, **_kwargs):
+            if characteristic == client_module.CTRL_CHAR_UUID:
+                self.assertEqual(payload, bytes.fromhex("ff00"))
+                self.assertTrue(read_finished.is_set())
+                stop_written.set()
+
+        client = self._client_with_status_read(AsyncMock(side_effect=hung_read))
+        client._client.write_gatt_char = AsyncMock(side_effect=write_gatt_char)
+        del client._write_ctrl
+        self.addCleanup(client._cancel_status_resync)
+
+        with patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0):
+            client._status_callback(None, bytearray.fromhex("d0076400"))
+            await asyncio.wait_for(read_started.wait(), timeout=0.2)
+            stop = asyncio.create_task(client.async_stop())
+            try:
+                await asyncio.wait_for(stop_written.wait(), timeout=0.15)
+                wrote_before_releasing_read = True
+            except TimeoutError:
+                wrote_before_releasing_read = False
+            finally:
+                release_read.set()
+                await stop
+
+        self.assertTrue(
+            wrote_before_releasing_read, "Stop was blocked by a status read"
+        )
+
+    async def test_failed_stop_reschedules_silent_moving_status(self) -> None:
+        read = AsyncMock(
+            side_effect=[
+                client_module.BleakError("read failed"),
+                bytes.fromhex("d0070000"),
+            ]
+        )
+        client = self._client_with_status_read(read)
+        client._write_ctrl.side_effect = client_module.LinakDpi1cError("write failed")
+        self.addCleanup(client._cancel_status_resync)
+
+        with patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01):
+            client._status_callback(None, bytearray.fromhex("d0076400"))
+            await asyncio.sleep(0.05)
+            self.assertTrue(client.data.moving)
+            with self.assertRaisesRegex(client_module.LinakDpi1cError, "write failed"):
+                await client.async_stop()
+            self.assertTrue(client.data.moving)
+            await asyncio.sleep(0.05)
+
+        self.assertEqual(read.await_count, 2)
+        self.assertFalse(client.data.moving)
+
     def test_malformed_callbacks_preserve_state_and_rate_limit_warning(self) -> None:
         client = self._client()
         client._set_height_base(65.0)
