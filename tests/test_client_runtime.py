@@ -659,6 +659,70 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             move_payloads,
         )
 
+    async def test_move_to_preset_waits_for_overwrite_of_same_slot(self) -> None:
+        client = self._client()
+        client._status_callback(None, bytearray.fromhex("94110000"))
+        client.data.preset_raw_heights[0] = 1000
+        write_started = asyncio.Event()
+        release_write = asyncio.Event()
+
+        async def write_gatt_char(characteristic, _payload, **_kwargs):
+            if characteristic == client_module.CONFIG_CHAR_UUID:
+                write_started.set()
+                await release_write.wait()
+
+        write = AsyncMock(side_effect=write_gatt_char)
+        client._client = SimpleNamespace(is_connected=True, write_gatt_char=write)
+        del client._write_ctrl
+        self.addAsyncCleanup(client._async_cancel_move_task)
+        save = asyncio.create_task(client.async_save_preset(0))
+        await asyncio.wait_for(write_started.wait(), timeout=0.2)
+        move = asyncio.create_task(client.async_move_to_preset(0))
+        await asyncio.sleep(0)
+        release_write.set()
+        await asyncio.gather(save, move)
+
+        self.assertEqual(client.data.preset_raw_heights[0], 4500)
+        self.assertEqual(
+            [call.args for call in write.await_args_list],
+            [
+                (client_module.CONFIG_CHAR_UUID, bytes.fromhex("7f99800001019411")),
+                (client_module.CTRL_CHAR_UUID, bytes.fromhex("ff00")),
+            ],
+        )
+
+    async def test_move_to_preset_raises_after_deletion_of_same_slot(self) -> None:
+        client = self._client()
+        client._status_callback(None, bytearray.fromhex("94110000"))
+        client.data.preset_raw_heights[0] = 1000
+        write_started = asyncio.Event()
+        release_write = asyncio.Event()
+
+        async def write_gatt_char(characteristic, _payload, **_kwargs):
+            if characteristic == client_module.CONFIG_CHAR_UUID:
+                write_started.set()
+                await release_write.wait()
+
+        write = AsyncMock(side_effect=write_gatt_char)
+        client._client = SimpleNamespace(is_connected=True, write_gatt_char=write)
+        self.addAsyncCleanup(client._async_cancel_move_task)
+        delete = asyncio.create_task(client.async_delete_preset(0))
+        await asyncio.wait_for(write_started.wait(), timeout=0.2)
+        move = asyncio.create_task(client.async_move_to_preset(0))
+        await asyncio.sleep(0)
+        release_write.set()
+        await delete
+
+        with self.assertRaisesRegex(
+            client_module.LinakDpi1cError, "Preset 1 is not loaded"
+        ):
+            await move
+        write.assert_awaited_once_with(
+            client_module.CONFIG_CHAR_UUID,
+            bytes.fromhex("7f9980000100"),
+            response=False,
+        )
+
     async def test_measured_height_requires_known_raw_height(self) -> None:
         client = self._client()
         client.data.raw_height = None
@@ -1025,7 +1089,9 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             written_payloads,
         )
 
-    async def test_stop_clears_speed_before_a_move_in_the_opposite_direction(self) -> None:
+    async def test_stop_clears_speed_before_a_move_in_the_opposite_direction(
+        self,
+    ) -> None:
         client = self._client()
         client._client = SimpleNamespace(is_connected=True, write_gatt_char=AsyncMock())
         self.addCleanup(client._cancel_status_resync)
@@ -1134,7 +1200,9 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client.data.moving)
         self.assertEqual(client.data.target_height_cm, 81.0)
 
-    async def test_abort_clears_speed_before_a_move_in_the_opposite_direction(self) -> None:
+    async def test_abort_clears_speed_before_a_move_in_the_opposite_direction(
+        self,
+    ) -> None:
         client = self._client()
         client._client = SimpleNamespace(is_connected=True, write_gatt_char=AsyncMock())
         self.addCleanup(client._cancel_status_resync)
@@ -1239,7 +1307,9 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.data.target_height_cm, 100.0)
         await client._async_cancel_move_task()
 
-    async def test_current_height_reply_does_not_replace_active_move_target(self) -> None:
+    async def test_current_height_reply_does_not_replace_active_move_target(
+        self,
+    ) -> None:
         client = self._client()
         client._client = SimpleNamespace(is_connected=True, write_gatt_char=AsyncMock())
         client._status_callback(None, bytearray.fromhex("d0070000"))
@@ -1275,7 +1345,9 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client.data.moving)
         self.assertEqual(client.data.direction, "stopped")
 
-    async def test_move_completion_resyncs_moving_status_during_stop_write(self) -> None:
+    async def test_move_completion_resyncs_moving_status_during_stop_write(
+        self,
+    ) -> None:
         read = AsyncMock(return_value=bytes.fromhex("a00f0000"))
         client = self._client_with_status_read(read)
         client._client.write_gatt_char = AsyncMock()
@@ -1368,7 +1440,9 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.data.direction, "up")
         self.assertEqual(client.data.height_cm, 80.1)
 
-    async def test_status_resync_uses_valid_reply_after_malformed_notification(self) -> None:
+    async def test_status_resync_uses_valid_reply_after_malformed_notification(
+        self,
+    ) -> None:
         async def read_gatt_char(_uuid):
             client._status_callback(None, bytearray.fromhex("00"))
             return bytes.fromhex("d0070000")
