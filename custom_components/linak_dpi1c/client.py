@@ -77,6 +77,8 @@ MALFORMED_NOTIFICATION_LOG_INTERVAL = 60.0
 MOVING_STATUS_RESYNC_DELAY = 2.0
 # The resync read holds the operation lock, so a stalled link must not block commands for long.
 STATUS_RESYNC_READ_TIMEOUT = 3.0
+# A refresh read normally answers well within this time. A stop waits no longer for it.
+STOP_READ_GRACE = 0.5
 
 
 class LinakDpi1cError(HomeAssistantError):
@@ -132,6 +134,7 @@ class LinakDpi1cClient:
         self._status_resync_handle: asyncio.TimerHandle | None = None
         self._status_resync_task: asyncio.Task[None] | None = None
         self._status_notification_count = 0
+        self._refresh_read_limit: asyncio.Timeout | None = None
 
     @property
     def connected(self) -> bool:
@@ -178,7 +181,7 @@ class LinakDpi1cClient:
             client = await self._async_client()
             try:
                 notifications_before_read = self._status_notification_count
-                status = await client.read_gatt_char(STATUS_CHAR_UUID)
+                status = await self._async_read_status_for_refresh(client)
                 self._handle_status_read(status, notifications_before_read)
                 await self._write_with_client(
                     client, CONFIG_CHAR_UUID, command_name_read()
@@ -200,11 +203,20 @@ class LinakDpi1cClient:
                 raise LinakDpi1cError(
                     "Desk returned an invalid status payload"
                 ) from None
-            except BleakError:
+            except (BleakError, TimeoutError):
                 raise LinakDpi1cError(
                     "Failed to read desk status over Bluetooth"
                 ) from None
         return self.data
+
+    async def _async_read_status_for_refresh(self, client: BleakClient) -> bytearray:
+        """Read the status, but only briefly while a stop waits for the lock."""
+        grace = STOP_READ_GRACE if self._stops_in_progress else None
+        try:
+            async with asyncio.timeout(grace) as self._refresh_read_limit:
+                return await client.read_gatt_char(STATUS_CHAR_UUID)
+        finally:
+            self._refresh_read_limit = None
 
     async def async_move_to_height(self, height_cm: float) -> None:
         await self._async_move_to_resolved_height(lambda: height_cm)
@@ -297,6 +309,7 @@ class LinakDpi1cClient:
         self._stops_in_progress += 1
         try:
             self._cancel_status_resync(cancel_read=True)
+            self._limit_refresh_read()
             async with self._movement_lock:
                 self._move_restart_required = False
                 self._move_restart_handshake_required = False
@@ -881,6 +894,11 @@ class LinakDpi1cClient:
         ):
             self._status_resync_task.cancel()
             self._status_resync_task = None
+
+    def _limit_refresh_read(self) -> None:
+        limit = self._refresh_read_limit
+        if limit is not None and limit.when() is None:
+            limit.reschedule(self.hass.loop.time() + STOP_READ_GRACE)
 
     @callback
     def _start_status_resync(self) -> None:

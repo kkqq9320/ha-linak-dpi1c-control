@@ -1447,6 +1447,104 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             wrote_before_releasing_read, "Stop was blocked by a status read"
         )
 
+    async def test_stop_is_not_held_up_by_a_hung_refresh_read(self) -> None:
+        for read_starts in ("before the stop", "between the stop writes"):
+            with self.subTest(read_starts=read_starts):
+                read_started = asyncio.Event()
+
+                async def hung_read(_uuid):
+                    read_started.set()
+                    await asyncio.Event().wait()
+
+                client = self._client_with_status_read(AsyncMock(side_effect=hung_read))
+                del client._write_ctrl
+                del client._write_move
+                writes = []
+                refreshes = []
+
+                async def write(_characteristic, payload, **_kwargs):
+                    if not refreshes:
+                        refreshes.append(asyncio.create_task(client.async_refresh()))
+                        await asyncio.sleep(0)
+                    writes.append(payload)
+
+                client._client.write_gatt_char = write
+                if read_starts == "before the stop":
+                    refreshes.append(asyncio.create_task(client.async_refresh()))
+                    await asyncio.wait_for(read_started.wait(), timeout=0.2)
+
+                with patch.object(client_module, "STOP_READ_GRACE", 0.01):
+                    await asyncio.wait_for(client.async_stop(), timeout=1.0)
+
+                self.assertTrue(read_started.is_set())
+                self.assertEqual(writes[0], client_module.command_stop())
+                self.assertEqual(writes[-1], client_module.command_heartbeat())
+                with self.assertRaisesRegex(
+                    client_module.LinakDpi1cError, "read desk status"
+                ):
+                    await refreshes[0]
+
+    async def test_repeated_stops_do_not_extend_a_refresh_read(self) -> None:
+        read_started = asyncio.Event()
+
+        async def hung_read(_uuid):
+            read_started.set()
+            await asyncio.Event().wait()
+
+        client = self._client_with_status_read(AsyncMock(side_effect=hung_read))
+        refresh = asyncio.create_task(client.async_refresh())
+        await asyncio.wait_for(read_started.wait(), timeout=0.2)
+
+        with patch.object(client_module, "STOP_READ_GRACE", 0.1):
+            stops = []
+            for _ in range(5):
+                stops.append(asyncio.create_task(client.async_stop()))
+                await asyncio.sleep(0.04)
+            self.assertTrue(refresh.done())
+        await asyncio.gather(*stops)
+        self.assertIsInstance(refresh.exception(), client_module.LinakDpi1cError)
+
+    async def test_refresh_read_that_answers_survives_a_stop(self) -> None:
+        read_started = asyncio.Event()
+        answer = asyncio.Event()
+
+        async def slow_read(_uuid):
+            read_started.set()
+            await answer.wait()
+            return bytes.fromhex("b80b0000")
+
+        client = self._client_with_status_read(AsyncMock(side_effect=slow_read))
+        client._client.write_gatt_char = AsyncMock()
+        refresh = asyncio.create_task(client.async_refresh())
+        await asyncio.wait_for(read_started.wait(), timeout=0.2)
+        stop = asyncio.create_task(client.async_stop())
+        await asyncio.sleep(0)
+        answer.set()
+
+        await asyncio.gather(refresh, stop)
+        self.assertEqual(client.data.raw_height, 3000)
+
+    async def test_stop_after_the_refresh_read_waits_for_its_writes(self) -> None:
+        client = self._client_with_status_read(
+            AsyncMock(return_value=bytes.fromhex("b80b0000"))
+        )
+        write_started = asyncio.Event()
+        finish_write = asyncio.Event()
+
+        async def write(_characteristic, _payload, **_kwargs):
+            write_started.set()
+            await finish_write.wait()
+
+        client._client.write_gatt_char = write
+        refresh = asyncio.create_task(client.async_refresh())
+        await asyncio.wait_for(write_started.wait(), timeout=0.2)
+        stop = asyncio.create_task(client.async_stop())
+        await asyncio.sleep(0)
+        finish_write.set()
+
+        await asyncio.gather(refresh, stop)
+        client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
+
     async def test_slow_panel_stop_keeps_resync_out_of_stop_writes(self) -> None:
         read = AsyncMock(return_value=bytes.fromhex("d0070000"))
         client = self._client_with_status_read(read)
