@@ -799,7 +799,7 @@ class LinakDpi1cClient:
             self._set_height_base(notification.current_height_cm)
             raw_height = self.data.raw_height or 0
             self.data.height_cm = raw_to_cm(raw_height, self._height_base_cm)
-            if not self.data.moving:
+            if not self.data.moving and not self._is_move_task_active():
                 self.data.target_height_cm = round(self.data.height_cm, 1)
         if notification.preset_slot is not None and 0 <= notification.preset_slot <= 3:
             self.data.preset_raw_heights[notification.preset_slot] = (
