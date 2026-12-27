@@ -258,9 +258,7 @@ class LinakDpi1cClient:
                     await asyncio.sleep(0.1)
                     await self._write_move(command_heartbeat())
                     self._move_restart_handshake_required = False
-                    self.data.speed = 0.0
-                    self.data.moving = False
-                    self.data.direction = "stopped"
+                    self._set_stopped()
                     if self._move_setup_is_stale(request_generation, setup_interrupt):
                         return
 
@@ -323,8 +321,7 @@ class LinakDpi1cClient:
                     await self._write_physical_stop_target()
                 await asyncio.sleep(0.1)
                 await self._write_move(command_heartbeat())
-                self.data.moving = False
-                self.data.direction = "stopped"
+                self._set_stopped()
                 self._publish()
         finally:
             self._reschedule_status_resync()
@@ -575,8 +572,7 @@ class LinakDpi1cClient:
             raise
         except LinakDpi1cError as err:
             _LOGGER.error("LINAK DPI1C movement failed: %s", err)
-            self.data.moving = False
-            self.data.direction = "stopped"
+            self._set_stopped()
             if self.data.height_cm is not None:
                 self.data.target_height_cm = round(self.data.height_cm, 1)
             self._publish()
@@ -593,8 +589,7 @@ class LinakDpi1cClient:
 
         speed = self.data.speed
         if has_arrived_at_target(current_height, target_cm, speed):
-            self.data.moving = False
-            self.data.direction = "stopped"
+            self._set_stopped()
             self.data.target_height_cm = round(current_height, 1)
             self._publish()
             return "arrived"
@@ -617,11 +612,15 @@ class LinakDpi1cClient:
         await self._write_ctrl(command_stop())
         await asyncio.sleep(0.1)
         await self._write_move(command_heartbeat())
-        self.data.moving = False
-        self.data.direction = "stopped"
+        self._set_stopped()
         if self.data.height_cm is not None:
             self.data.target_height_cm = round(self.data.height_cm, 1)
         self._publish()
+
+    def _set_stopped(self) -> None:
+        self.data.speed = 0.0
+        self.data.moving = False
+        self.data.direction = "stopped"
 
     async def _write_physical_stop_target(self) -> None:
         """Write a near-current target to stop physical panel movement."""
@@ -702,9 +701,7 @@ class LinakDpi1cClient:
             await asyncio.sleep(0.1)
             await self._write_with_client(client, MOVE_CHAR_UUID, command_heartbeat())
             self._move_restart_handshake_required = False
-            self.data.speed = 0.0
-            self.data.moving = False
-            self.data.direction = "stopped"
+            self._set_stopped()
             return False
 
     async def _async_wait_for_move_restart(
