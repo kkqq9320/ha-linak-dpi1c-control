@@ -1,18 +1,11 @@
 import unittest
 from pathlib import Path
 
-CLIENT_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "custom_components"
-    / "linak_dpi1c"
-    / "client.py"
+COMPONENT_PATH = (
+    Path(__file__).resolve().parents[1] / "custom_components" / "linak_dpi1c"
 )
-CONFIG_FLOW_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "custom_components"
-    / "linak_dpi1c"
-    / "config_flow.py"
-)
+CLIENT_PATH = COMPONENT_PATH / "client.py"
+CONFIG_FLOW_PATH = COMPONENT_PATH / "config_flow.py"
 
 
 class LinakDpi1cClientSourceTest(unittest.TestCase):
