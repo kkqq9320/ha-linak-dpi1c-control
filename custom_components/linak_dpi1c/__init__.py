@@ -1,5 +1,3 @@
-"""LINAK DPI1C Home Assistant integration."""
-
 from __future__ import annotations
 
 import asyncio
@@ -9,7 +7,6 @@ FIRST_REFRESH_TIMEOUT = 60.0
 
 
 async def async_setup_entry(hass, entry) -> bool:
-    """Set up a LINAK DPI1C desk from a config entry."""
     from homeassistant.exceptions import ConfigEntryNotReady
 
     from .client import LinakDpi1cClient
@@ -34,7 +31,6 @@ async def async_setup_entry(hass, entry) -> bool:
 
 
 async def async_unload_entry(hass, entry) -> bool:
-    """Unload a LINAK DPI1C config entry."""
     from .const import PLATFORMS
 
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
