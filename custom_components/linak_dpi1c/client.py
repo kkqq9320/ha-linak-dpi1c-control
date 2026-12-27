@@ -576,6 +576,7 @@ class LinakDpi1cClient:
         finally:
             if self._move_task is asyncio.current_task():
                 self._move_task = None
+                self._reschedule_status_resync()
 
     def _move_completion_reason(self, target_cm: float) -> str | None:
         """Return why the current move loop should stop, if it should."""

@@ -1172,6 +1172,28 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client.data.moving)
         self.assertEqual(client.data.direction, "stopped")
 
+    async def test_move_completion_resyncs_moving_status_during_stop_write(self) -> None:
+        read = AsyncMock(return_value=bytes.fromhex("a00f0000"))
+        client = self._client_with_status_read(read)
+        client._client.write_gatt_char = AsyncMock()
+        self.addCleanup(client._cancel_status_resync)
+        self.addAsyncCleanup(client._async_cancel_move_task)
+
+        async def moving_status_during_stop(_payload):
+            client._status_callback(None, bytearray.fromhex("a00f6400"))
+
+        client._write_ctrl.side_effect = moving_status_during_stop
+        with patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01):
+            await client.async_move_to_height(100.0)
+            client._status_callback(None, bytearray.fromhex("a00f0000"))
+            await client._move_task
+            self.assertTrue(client.data.moving)
+            await asyncio.sleep(0.05)
+
+        client._write_ctrl.assert_awaited_once_with(bytes.fromhex("ff00"))
+        read.assert_awaited_once_with(client_module.STATUS_CHAR_UUID)
+        self.assertFalse(client.data.moving)
+
     async def test_stopped_notification_cancels_status_resync(self) -> None:
         read = AsyncMock(return_value=bytes.fromhex("d0070000"))
         client = self._client_with_status_read(read)
