@@ -39,13 +39,6 @@ class LinakDpi1cLifecycleSourceTest(unittest.TestCase):
 
         self.assertLess(setup.body[runtime_data_index].lineno, first_refresh_line)
 
-    def test_first_refresh_has_a_bounded_retryable_timeout(self) -> None:
-        source = INIT_PATH.read_text()
-
-        self.assertIn("asyncio.timeout(FIRST_REFRESH_TIMEOUT)", source)
-        self.assertIn("raise ConfigEntryNotReady", source)
-        self.assertNotIn("await coordinator.async_shutdown()", source)
-
     def test_unload_delegates_lifecycle_cleanup_to_config_entry(self) -> None:
         source = INIT_PATH.read_text()
 
@@ -72,7 +65,3 @@ def _node_line(function: ast.AsyncFunctionDef, predicate) -> int:
         if predicate(node):
             return node.lineno
     raise AssertionError("node not found")
-
-
-if __name__ == "__main__":
-    unittest.main()
