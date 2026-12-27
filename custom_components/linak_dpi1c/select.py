@@ -71,8 +71,6 @@ class LinakDpi1cSelect(LinakDpi1cEntity, SelectEntity):
 
     @property
     def current_option(self) -> str | None:
-        if self.coordinator.data is None:
-            return None
         if self.entity_description.kind == "mode":
             for option, mode in MODE_OPTIONS.items():
                 if mode == self.coordinator.data.keylock_mode:

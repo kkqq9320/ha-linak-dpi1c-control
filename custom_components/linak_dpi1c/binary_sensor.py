@@ -45,9 +45,7 @@ async def async_setup_entry(
 
 class LinakDpi1cMovingSensor(LinakDpi1cEntity, BinarySensorEntity):
     @property
-    def is_on(self) -> bool | None:
-        if self.coordinator.data is None:
-            return None
+    def is_on(self) -> bool:
         return self.coordinator.data.moving
 
 
@@ -55,10 +53,8 @@ class LinakDpi1cConnectedSensor(LinakDpi1cEntity, BinarySensorEntity):
     @property
     def available(self) -> bool:
         """Keep the connection diagnostic available while disconnected."""
-        return self.coordinator.data is not None
+        return True
 
     @property
-    def is_on(self) -> bool | None:
-        if self.coordinator.data is None:
-            return None
+    def is_on(self) -> bool:
         return self.coordinator.data.connected

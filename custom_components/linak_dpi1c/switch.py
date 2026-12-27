@@ -74,7 +74,7 @@ class LinakDpi1cConnectionSwitch(LinakDpi1cEntity, SwitchEntity):
     @property
     def available(self) -> bool:
         """Keep connection control available while the desk is disconnected."""
-        return self.coordinator.data is not None
+        return True
 
     @property
     def is_on(self) -> bool:
@@ -97,8 +97,6 @@ class LinakDpi1cSwitch(LinakDpi1cEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
-        if self.coordinator.data is None:
-            return None
         return self.entity_description.value_fn(self.coordinator.data)
 
     async def async_turn_on(self, **kwargs: object) -> None:
