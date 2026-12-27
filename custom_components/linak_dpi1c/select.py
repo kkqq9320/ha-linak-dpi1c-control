@@ -72,19 +72,19 @@ class LinakDpi1cSelect(LinakDpi1cEntity, SelectEntity):
     @property
     def current_option(self) -> str | None:
         if self.entity_description.kind == "mode":
-            for option, mode in MODE_OPTIONS.items():
-                if mode == self.coordinator.data.keylock_mode:
-                    return option
-            return None
-        for option, timeout in TIMEOUT_OPTIONS.items():
-            if timeout == self.coordinator.data.keylock_timeout:
-                return option
-        return None
+            options, current = MODE_OPTIONS, self.coordinator.data.keylock_mode
+        else:
+            options, current = TIMEOUT_OPTIONS, self.coordinator.data.keylock_timeout
+        return next(
+            (option for option, value in options.items() if value == current), None
+        )
 
     async def async_select_option(self, option: str) -> None:
         if self.entity_description.kind == "mode":
-            await self.coordinator.client.async_set_keylock_mode(MODE_OPTIONS[option])
+            await self.coordinator.client.async_set_keylock(
+                True, mode=MODE_OPTIONS[option]
+            )
         else:
-            await self.coordinator.client.async_set_keylock_timeout(
-                TIMEOUT_OPTIONS[option]
+            await self.coordinator.client.async_set_keylock(
+                True, timeout=TIMEOUT_OPTIONS[option]
             )

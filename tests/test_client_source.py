@@ -23,21 +23,25 @@ class LinakDpi1cClientSourceTest(unittest.TestCase):
     def test_calibrated_height_base_is_used_for_raw_height_commands(self) -> None:
         source = CLIENT_PATH.read_text()
 
-        self.assertIn("self._height_base_cm", source)
+        self.assertIn("self.data.height_base_cm", source)
         self.assertIn("raw_height", source)
         self.assertIn(
-            "decode_status_notification(payload, self._height_base_cm)", source
+            "decode_status_notification(payload, self.data.height_base_cm)", source
         )
-        self.assertIn("command_target_height(target_cm, self._height_base_cm)", source)
-        self.assertIn("base_height_cm = self._height_base_cm", source)
+        self.assertIn(
+            "command_target_height(target_cm, self.data.height_base_cm)", source
+        )
+        self.assertIn("base_height_cm = self.data.height_base_cm", source)
         self.assertIn("preset_raw = cm_to_raw(height, base_height_cm)", source)
         self.assertIn("command_save_preset(slot, height, base_height_cm)", source)
         self.assertIn(
-            "raw_to_cm(notification.preset_raw, self._height_base_cm)", source
+            "self._set_preset(notification.preset_slot, notification.preset_raw)",
+            source,
         )
+        self.assertIn("raw_to_cm(raw, self.data.height_base_cm)", source)
         self.assertIn("notification.current_height_cm", source)
         self.assertIn("self._set_height_base(notification.current_height_cm)", source)
-        self.assertIn("raw_to_cm(raw_height, self._height_base_cm)", source)
+        self.assertIn("raw_to_cm(raw_height, self.data.height_base_cm)", source)
         self.assertNotIn(
             "notification.current_height_cm - raw_height / HEIGHT_SCALE", source
         )
