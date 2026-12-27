@@ -3,6 +3,7 @@ import importlib
 import inspect
 import sys
 import unittest
+from datetime import timedelta
 from enum import StrEnum
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -1383,6 +1384,128 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
 
 class LinakDpi1cCoordinatorRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    def _coordinator(self):
+        hass = _FakeHass()
+        entry = _FakeEntry()
+        client = client_module.LinakDpi1cClient(hass, **entry.data)
+        coordinator = coordinator_module.LinakDpi1cCoordinator(hass, entry, client)
+        publications = []
+
+        def record_publication(data) -> None:
+            publications.append((data.connected, coordinator.update_interval))
+
+        coordinator.async_set_updated_data = Mock(side_effect=record_publication)
+        return coordinator, publications
+
+    def _connect_fake_client(self, coordinator):
+        client = coordinator.client
+        ble_client = _fake_ble_client()
+        client._client = ble_client
+        client.data.connected = True
+        ble_client.disconnect.side_effect = lambda: client._disconnected_callback(
+            ble_client
+        )
+        return ble_client
+
+    def test_unexpected_disconnect_publishes_with_reconnect_interval(self) -> None:
+        coordinator, publications = self._coordinator()
+        ble_client = self._connect_fake_client(coordinator)
+
+        coordinator.client._disconnected_callback(ble_client)
+
+        self.assertEqual(publications, [(False, timedelta(seconds=10))])
+
+    async def test_failed_reconnect_restores_normal_interval(self) -> None:
+        coordinator, publications = self._coordinator()
+        ble_client = self._connect_fake_client(coordinator)
+        client = coordinator.client
+
+        async def refresh() -> None:
+            client._publish()
+            raise client_module.LinakDpi1cError("Connection unavailable")
+
+        client.async_refresh = AsyncMock(side_effect=refresh)
+        client._disconnected_callback(ble_client)
+
+        with self.assertRaisesRegex(coordinator_module.UpdateFailed, "unavailable"):
+            await coordinator._async_update_data()
+
+        self.assertEqual(
+            publications,
+            [(False, timedelta(seconds=10)), (False, timedelta(minutes=5))],
+        )
+        self.assertEqual(coordinator.update_interval, timedelta(minutes=5))
+
+    async def test_release_and_shutdown_publish_with_normal_interval(self) -> None:
+        for action in ("release", "shutdown"):
+            for already_disconnected in (False, True):
+                with self.subTest(
+                    action=action, already_disconnected=already_disconnected
+                ):
+                    coordinator, publications = self._coordinator()
+                    ble_client = self._connect_fake_client(coordinator)
+                    if already_disconnected:
+                        coordinator.client._disconnected_callback(ble_client)
+                        publications.clear()
+
+                    if action == "release":
+                        await coordinator.client.async_release_connection()
+                    else:
+                        await coordinator.async_shutdown()
+
+                    self.assertTrue(publications)
+                    self.assertEqual(
+                        set(publications), {(False, timedelta(minutes=5))}
+                    )
+
+    async def test_disconnect_during_setup_keeps_normal_interval(self) -> None:
+        coordinator, publications = self._coordinator()
+        client = coordinator.client
+        client._async_ble_device = AsyncMock(return_value=object())
+        ble_client = _fake_ble_client()
+
+        async def write_config(_characteristic, payload, *, response) -> None:
+            if payload == client_module.command_one_touch_read():
+                ble_client.is_connected = False
+                client._disconnected_callback(ble_client)
+
+        ble_client.write_gatt_char.side_effect = write_config
+        with (
+            patch.object(
+                client_module,
+                "establish_connection",
+                AsyncMock(return_value=ble_client),
+            ),
+            self.assertRaises(client_module.LinakDpi1cError),
+        ):
+            await client._async_client()
+
+        self.assertIsNone(client._client)
+        self.assertTrue(publications)
+        self.assertEqual(set(publications), {(False, timedelta(minutes=5))})
+
+    async def test_command_reconnect_restores_normal_interval(self) -> None:
+        coordinator, publications = self._coordinator()
+        client = coordinator.client
+        old_client = self._connect_fake_client(coordinator)
+        client._disconnected_callback(old_client)
+        client._async_ble_device = AsyncMock(return_value=object())
+        replacement = _fake_ble_client()
+
+        with patch.object(
+            client_module, "establish_connection", AsyncMock(return_value=replacement)
+        ):
+            await client.async_set_name("New Desk")
+
+        self.assertIs(client._client, replacement)
+        self.assertEqual(publications[0], (False, timedelta(seconds=10)))
+        self.assertEqual(set(publications[1:]), {(True, timedelta(minutes=5))})
+
+        client._disconnected_callback(old_client)
+
+        self.assertTrue(client.data.connected)
+        self.assertEqual(publications[-1], (True, timedelta(minutes=5)))
+
     def test_coordinator_constructor_accepts_config_entry(self) -> None:
         parameters = list(
             inspect.signature(
