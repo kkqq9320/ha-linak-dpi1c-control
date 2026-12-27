@@ -224,6 +224,52 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(raised.exception.__cause__)
         client._publish.assert_not_called()
 
+    async def test_refresh_keeps_newer_status_and_reads_configuration(self) -> None:
+        async def read_gatt_char(_uuid):
+            client._status_callback(None, bytearray.fromhex("da076400"))
+            return bytes.fromhex("d0070000")
+
+        client = self._client_with_status_read(AsyncMock(side_effect=read_gatt_char))
+        client._client.write_gatt_char = AsyncMock()
+        self.addCleanup(client._cancel_status_resync)
+
+        data = await client.async_refresh()
+
+        self.assertEqual(
+            (data.height_cm, data.moving, data.direction), (80.1, True, "up")
+        )
+        self.assertIsNotNone(client._status_resync_handle)
+        self.assertEqual(
+            [call.args for call in client._client.write_gatt_char.await_args_list],
+            [
+                (client_module.CONFIG_CHAR_UUID, bytes.fromhex(payload))
+                for payload in (
+                    "7f2600",
+                    "7f8100",
+                    "7f3f00",
+                    "7f8800",
+                    "7f990000",
+                    "7f990001",
+                    "7f990002",
+                    "7f990003",
+                )
+            ],
+        )
+
+    async def test_refresh_uses_valid_reply_after_malformed_notification(self) -> None:
+        async def read_gatt_char(_uuid):
+            client._status_callback(None, bytearray.fromhex("00"))
+            return bytes.fromhex("d0070000")
+
+        client = self._client_with_status_read(AsyncMock(side_effect=read_gatt_char))
+        client.data.height_cm = None
+        client._client.write_gatt_char = AsyncMock()
+
+        with self.assertLogs(client_module.__name__, level="WARNING"):
+            data = await client.async_refresh()
+
+        self.assertEqual(data.height_cm, 80.0)
+
     async def test_connection_does_not_expose_backend_error_details(self) -> None:
         client = self._client()
         client._async_ble_device = AsyncMock(return_value=object())
@@ -1264,6 +1310,23 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(client.data.moving)
         self.assertEqual(client.data.direction, "up")
         self.assertEqual(client.data.height_cm, 80.1)
+
+    async def test_status_resync_uses_valid_reply_after_malformed_notification(self) -> None:
+        async def read_gatt_char(_uuid):
+            client._status_callback(None, bytearray.fromhex("00"))
+            return bytes.fromhex("d0070000")
+
+        client = self._client_with_status_read(AsyncMock(side_effect=read_gatt_char))
+        self.addCleanup(client._cancel_status_resync)
+
+        with (
+            patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01),
+            self.assertLogs(client_module.__name__, level="WARNING"),
+        ):
+            client._status_callback(None, bytearray.fromhex("da076400"))
+            await asyncio.sleep(0.05)
+
+        self.assertEqual((client.data.height_cm, client.data.moving), (80.0, False))
 
     async def test_status_resync_rechecks_move_task_after_taking_lock(self) -> None:
         read = AsyncMock(return_value=bytes.fromhex("d0070000"))
