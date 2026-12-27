@@ -1,5 +1,3 @@
-"""Switch entities for LINAK DPI1C."""
-
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
@@ -18,8 +16,6 @@ from .entity import LinakDpi1cEntity
 
 @dataclass(frozen=True, kw_only=True)
 class LinakSwitchEntityDescription(SwitchEntityDescription):
-    """Describes a LINAK switch."""
-
     value_fn: Callable[[LinakDpi1cData], bool | None]
     set_fn: Callable[[LinakDpi1cCoordinator, bool], Awaitable[None]]
 
@@ -63,7 +59,6 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up LINAK DPI1C switches."""
     coordinator: LinakDpi1cCoordinator = entry.runtime_data
     async_add_entities(
         [
@@ -98,21 +93,16 @@ class LinakDpi1cConnectionSwitch(LinakDpi1cEntity, SwitchEntity):
 
 
 class LinakDpi1cSwitch(LinakDpi1cEntity, SwitchEntity):
-    """LINAK DPI1C switch."""
-
     entity_description: LinakSwitchEntityDescription
 
     @property
     def is_on(self) -> bool | None:
-        """Return switch state."""
         if self.coordinator.data is None:
             return None
         return self.entity_description.value_fn(self.coordinator.data)
 
     async def async_turn_on(self, **kwargs: object) -> None:
-        """Turn on."""
         await self.entity_description.set_fn(self.coordinator, True)
 
     async def async_turn_off(self, **kwargs: object) -> None:
-        """Turn off."""
         await self.entity_description.set_fn(self.coordinator, False)

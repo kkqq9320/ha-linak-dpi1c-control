@@ -1,5 +1,3 @@
-"""Binary sensor entities for LINAK DPI1C."""
-
 from __future__ import annotations
 
 from homeassistant.components.binary_sensor import (
@@ -36,7 +34,6 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up LINAK DPI1C binary sensors."""
     coordinator: LinakDpi1cCoordinator = entry.runtime_data
     async_add_entities(
         [
@@ -47,19 +44,14 @@ async def async_setup_entry(
 
 
 class LinakDpi1cMovingSensor(LinakDpi1cEntity, BinarySensorEntity):
-    """Moving state for the desk."""
-
     @property
     def is_on(self) -> bool | None:
-        """Return true if the desk is moving."""
         if self.coordinator.data is None:
             return None
         return self.coordinator.data.moving
 
 
 class LinakDpi1cConnectedSensor(LinakDpi1cEntity, BinarySensorEntity):
-    """Bluetooth connection state for the desk."""
-
     @property
     def available(self) -> bool:
         """Keep the connection diagnostic available while disconnected."""
@@ -67,7 +59,6 @@ class LinakDpi1cConnectedSensor(LinakDpi1cEntity, BinarySensorEntity):
 
     @property
     def is_on(self) -> bool | None:
-        """Return true if the desk is connected."""
         if self.coordinator.data is None:
             return None
         return self.coordinator.data.connected

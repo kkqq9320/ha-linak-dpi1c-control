@@ -1,5 +1,3 @@
-"""Sensor entities for LINAK DPI1C."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -22,8 +20,6 @@ from .entity import LinakDpi1cEntity
 
 @dataclass(frozen=True, kw_only=True)
 class LinakSensorEntityDescription(SensorEntityDescription):
-    """Describes a LINAK sensor."""
-
     value_fn: Callable[[LinakDpi1cData], float | str | None]
 
 
@@ -75,7 +71,6 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up LINAK DPI1C sensors."""
     coordinator: LinakDpi1cCoordinator = entry.runtime_data
     async_add_entities(
         LinakDpi1cSensor(coordinator, description) for description in SENSORS
@@ -83,13 +78,10 @@ async def async_setup_entry(
 
 
 class LinakDpi1cSensor(LinakDpi1cEntity, SensorEntity):
-    """LINAK DPI1C sensor."""
-
     entity_description: LinakSensorEntityDescription
 
     @property
     def native_value(self) -> float | str | None:
-        """Return the sensor value."""
         if self.coordinator.data is None:
             return None
         return self.entity_description.value_fn(self.coordinator.data)

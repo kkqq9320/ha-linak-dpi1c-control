@@ -1,5 +1,3 @@
-"""Number entities for LINAK DPI1C."""
-
 from __future__ import annotations
 
 from homeassistant.components.number import (
@@ -54,7 +52,6 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up LINAK DPI1C numbers."""
     coordinator: LinakDpi1cCoordinator = entry.runtime_data
     async_add_entities(
         [
@@ -65,8 +62,6 @@ async def async_setup_entry(
 
 
 class LinakDpi1cTargetHeightNumber(LinakDpi1cEntity, NumberEntity):
-    """Target height number."""
-
     @property
     def native_min_value(self) -> float:
         """Return minimum target height for the current calibration."""
@@ -83,7 +78,6 @@ class LinakDpi1cTargetHeightNumber(LinakDpi1cEntity, NumberEntity):
 
     @property
     def native_value(self) -> float | None:
-        """Return target height."""
         if self.coordinator.data is None:
             return None
         if self.coordinator.data.target_height_cm is not None:
@@ -91,7 +85,6 @@ class LinakDpi1cTargetHeightNumber(LinakDpi1cEntity, NumberEntity):
         return self.coordinator.data.height_cm
 
     async def async_set_native_value(self, value: float) -> None:
-        """Set target height."""
         await self.coordinator.client.async_move_to_height(value)
 
 
@@ -100,7 +93,6 @@ class LinakDpi1cMeasuredHeightNumber(LinakDpi1cEntity, NumberEntity):
 
     @property
     def native_value(self) -> float | None:
-        """Return the stored measured current-height input value."""
         if self.coordinator.data is None:
             return None
         return self.coordinator.data.measured_height_cm

@@ -1,5 +1,3 @@
-"""Button entities for LINAK DPI1C."""
-
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
@@ -17,8 +15,6 @@ from .entity import LinakDpi1cEntity
 
 @dataclass(frozen=True, kw_only=True)
 class LinakButtonEntityDescription(ButtonEntityDescription):
-    """Describes a LINAK button."""
-
     press_fn: Callable[[LinakDpi1cCoordinator], Awaitable[None]]
 
 
@@ -110,7 +106,6 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up LINAK DPI1C buttons."""
     coordinator: LinakDpi1cCoordinator = entry.runtime_data
     async_add_entities(
         LinakDpi1cButton(coordinator, description) for description in BUTTONS
@@ -118,10 +113,7 @@ async def async_setup_entry(
 
 
 class LinakDpi1cButton(LinakDpi1cEntity, ButtonEntity):
-    """LINAK DPI1C button."""
-
     entity_description: LinakButtonEntityDescription
 
     async def async_press(self) -> None:
-        """Press the button."""
         await self.entity_description.press_fn(self.coordinator)

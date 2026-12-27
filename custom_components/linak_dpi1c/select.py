@@ -1,5 +1,3 @@
-"""Select entities for LINAK DPI1C."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -28,8 +26,6 @@ TIMEOUT_OPTIONS = {"3s": 3, "6s": 6, "10s": 10}
 
 @dataclass(frozen=True, kw_only=True)
 class LinakSelectEntityDescription(SelectEntityDescription):
-    """Describes a LINAK select."""
-
     kind: str
 
 
@@ -58,7 +54,6 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up LINAK DPI1C selects."""
     coordinator: LinakDpi1cCoordinator = entry.runtime_data
     async_add_entities(
         LinakDpi1cSelect(coordinator, description) for description in SELECTS
@@ -66,20 +61,16 @@ async def async_setup_entry(
 
 
 class LinakDpi1cSelect(LinakDpi1cEntity, SelectEntity):
-    """LINAK DPI1C select."""
-
     entity_description: LinakSelectEntityDescription
 
     @property
     def options(self) -> list[str]:
-        """Return options."""
         if self.entity_description.kind == "mode":
             return list(MODE_OPTIONS)
         return list(TIMEOUT_OPTIONS)
 
     @property
     def current_option(self) -> str | None:
-        """Return current option."""
         if self.coordinator.data is None:
             return None
         if self.entity_description.kind == "mode":
@@ -93,7 +84,6 @@ class LinakDpi1cSelect(LinakDpi1cEntity, SelectEntity):
         return None
 
     async def async_select_option(self, option: str) -> None:
-        """Select an option."""
         if self.entity_description.kind == "mode":
             await self.coordinator.client.async_set_keylock_mode(MODE_OPTIONS[option])
         else:

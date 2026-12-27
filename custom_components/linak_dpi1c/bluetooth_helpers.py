@@ -1,5 +1,3 @@
-"""Bluetooth helper functions for LINAK DPI1C."""
-
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
@@ -11,7 +9,6 @@ LINAK_CONNECTION_TIMEOUT = 30.0
 
 
 def has_linak_service(service_uuids: Iterable[str]) -> bool:
-    """Return true if an advertisement includes the LINAK DPI1C service UUID."""
     return any(uuid.lower() == LINAK_DPI1C_SERVICE_UUID for uuid in service_uuids)
 
 
@@ -20,7 +17,6 @@ def looks_like_linak_advertisement(
     service_uuids: Iterable[str],
     manufacturer_data: Mapping[int, bytes],
 ) -> bool:
-    """Return true if advertisement data matches known DPI1C/LINAK desk signals."""
     if has_linak_service(service_uuids):
         return True
     if name and name.upper() in LINAK_LOCAL_NAMES:
@@ -29,7 +25,6 @@ def looks_like_linak_advertisement(
 
 
 def bluetooth_address_matches(service_info: Any, address: str) -> bool:
-    """Return true if a Bluetooth service_info object matches the requested address."""
     return _normalize_bluetooth_address(
         getattr(service_info, "address", "")
     ) == _normalize_bluetooth_address(address)
@@ -52,5 +47,4 @@ def linak_connection_options() -> dict[str, object]:
 
 
 def _normalize_bluetooth_address(address: str) -> str:
-    """Normalize a Bluetooth MAC address for comparisons."""
     return str(address).replace(":", "").replace("-", "").lower()

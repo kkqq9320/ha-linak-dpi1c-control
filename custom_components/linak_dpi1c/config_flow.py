@@ -1,5 +1,3 @@
-"""Config flow for LINAK DPI1C."""
-
 from __future__ import annotations
 
 import logging
@@ -29,12 +27,9 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class LinakDpi1cConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for LINAK DPI1C."""
-
     VERSION = 1
 
     def __init__(self) -> None:
-        """Initialize the flow."""
         self._discovered_address: str | None = None
         self._discovered_name: str | None = None
 
@@ -42,7 +37,6 @@ class LinakDpi1cConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self,
         user_input: dict[str, Any] | None = None,
     ) -> config_entries.ConfigFlowResult:
-        """Handle manual setup."""
         errors: dict[str, str] = {}
 
         if user_input is not None:
@@ -84,7 +78,6 @@ class LinakDpi1cConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self,
         discovery_info: BluetoothServiceInfoBleak,
     ) -> config_entries.ConfigFlowResult:
-        """Handle Bluetooth discovery."""
         if not looks_like_linak_advertisement(
             discovery_info.name,
             discovery_info.service_uuids,
@@ -119,7 +112,6 @@ class LinakDpi1cConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         address: str,
         device_name: str,
     ) -> str | None:
-        """Validate that the desk can be reached and read over Bluetooth."""
         if not await self._async_address_available(address):
             _LOGGER.error("LINAK DPI1C setup could not connect to a Bluetooth adapter")
             return "cannot_connect"
@@ -143,7 +135,6 @@ class LinakDpi1cConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return None
 
     async def _async_address_available(self, address: str) -> bool:
-        """Return true if HA has a connectable BLE path to the address."""
         if bluetooth.async_ble_device_from_address(
             self.hass, address, connectable=True
         ):
@@ -188,7 +179,6 @@ class LinakDpi1cConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
     def _advertisement_diagnostics(self, address: str) -> str:
-        """Return a compact latest-advertisement summary for logs."""
         last_service_info = getattr(bluetooth, "async_last_service_info", None)
         if last_service_info is None:
             return "latest advertisement API is not available"

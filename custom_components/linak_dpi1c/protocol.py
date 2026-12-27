@@ -67,14 +67,12 @@ class ConfigNotification:
 
     @property
     def preset_height_cm(self) -> float | None:
-        """Return preset height in centimeters if the notification has one."""
         if self.preset_raw is None:
             return None
         return raw_to_cm(self.preset_raw)
 
     @property
     def keylock_enabled(self) -> bool | None:
-        """Return keylock state if present."""
         if self.keylock_mode is None:
             return None
         return self.keylock_mode != 0
@@ -91,13 +89,11 @@ def target_max_height_cm(base_height_cm: float = BASE_HEIGHT_CM) -> float:
 
 
 def cm_to_raw(height_cm: float, base_height_cm: float = BASE_HEIGHT_CM) -> int:
-    """Convert a centimeter height to the DPI1C raw height value."""
     raw_height = int(round((height_cm - base_height_cm) * HEIGHT_SCALE))
     return min(max(raw_height, MIN_HEIGHT_RAW), MAX_HEIGHT_RAW)
 
 
 def raw_to_cm(raw_height: int, base_height_cm: float = BASE_HEIGHT_CM) -> float:
-    """Convert a DPI1C raw height value to centimeters."""
     return base_height_cm + raw_height / HEIGHT_SCALE
 
 
@@ -122,7 +118,6 @@ def command_manual_down() -> bytes:
 
 
 def command_stop() -> bytes:
-    """Return the stop command."""
     return bytes((0xFF, 0x00))
 
 
@@ -134,14 +129,12 @@ def command_heartbeat() -> bytes:
 def command_target_height(
     height_cm: float, base_height_cm: float = BASE_HEIGHT_CM
 ) -> bytes:
-    """Return the target height command payload."""
     return _raw_bytes(height_cm, base_height_cm)
 
 
 def has_arrived_at_target(
     current_height_cm: float, target_height_cm: float, speed: float | None
 ) -> bool:
-    """Return true when the desk has stopped close enough to the target."""
     return (
         abs((speed or 0.0)) < STOPPED_SPEED_THRESHOLD
         and abs(target_height_cm - current_height_cm) < ARRIVAL_TOLERANCE_CM
@@ -181,12 +174,10 @@ def physical_stop_target_height(
 
 
 def command_name_read() -> bytes:
-    """Return the desk name read command."""
     return bytes.fromhex("7f2600")
 
 
 def command_name_write(name: str) -> bytes:
-    """Return the desk name write command."""
     encoded = normalize_desk_name(name).encode("ascii")
     return bytes((0x7F, 0x26, 0x80)) + encoded
 
@@ -206,7 +197,6 @@ def normalize_desk_name(name: str) -> str:
 
 
 def command_set_current_height(height_cm: float) -> bytes:
-    """Return the set-current-height command."""
     if not CURRENT_HEIGHT_MIN_CM <= height_cm <= CURRENT_HEIGHT_MAX_CM:
         raise ValueError(
             f"Current-height calibration must be between {CURRENT_HEIGHT_MIN_CM:.1f} "
@@ -218,7 +208,6 @@ def command_set_current_height(height_cm: float) -> bytes:
 
 
 def command_current_height_read() -> bytes:
-    """Return the current height read command."""
     return bytes.fromhex("7f8100")
 
 
@@ -245,12 +234,10 @@ def command_delete_preset(slot: int) -> bytes:
 
 
 def command_keylock_read() -> bytes:
-    """Return the keylock settings read command."""
     return bytes.fromhex("7f3f00")
 
 
 def command_set_keylock(mode: int, timeout: int) -> bytes:
-    """Return the keylock settings write command."""
     if mode not in {
         0,
         KEYLOCK_MODE_DOUBLE_TAP_SECOND_PRESS,
@@ -266,12 +253,10 @@ def command_set_keylock(mode: int, timeout: int) -> bytes:
 
 
 def command_one_touch_read() -> bytes:
-    """Return the one-touch drive settings read command."""
     return bytes.fromhex("7f8800")
 
 
 def command_set_one_touch(enabled: bool) -> bytes:
-    """Return the one-touch drive write command."""
     value = 0x18 if enabled else 0x00
     return bytes((0x7F, 0x88, 0x80, value, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06))
 
