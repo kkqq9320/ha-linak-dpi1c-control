@@ -343,19 +343,24 @@ class LinakDpi1cClient:
 
     async def async_delete_preset(self, slot: int) -> None:
         """Delete a preset slot."""
-        await self._write_config(command_delete_preset(slot))
-        self.data.preset_raw_heights[slot] = None
-        self.data.preset_heights[slot] = None
-        self._publish()
+        async with self._movement_lock:
+            await self._write_config(command_delete_preset(slot))
+            self.data.preset_raw_heights[slot] = None
+            self.data.preset_heights[slot] = None
+            self._publish()
 
     async def async_move_to_preset(self, slot: int) -> None:
         """Move the desk to a stored preset."""
-        raw_height = self.data.preset_raw_heights[slot]
-        if raw_height is None:
+        if self.data.preset_raw_heights[slot] is None:
             raise LinakDpi1cError(f"Preset {slot + 1} is not loaded")
-        await self._async_move_to_resolved_height(
-            lambda: raw_to_cm(raw_height, self._height_base_cm)
-        )
+
+        def resolve_target() -> float:
+            raw_height = self.data.preset_raw_heights[slot]
+            if raw_height is None:
+                raise LinakDpi1cError(f"Preset {slot + 1} is not loaded")
+            return raw_to_cm(raw_height, self._height_base_cm)
+
+        await self._async_move_to_resolved_height(resolve_target)
 
     async def async_set_measured_height(self, height_cm: float) -> None:
         """Store the measured current desk height without applying it."""
