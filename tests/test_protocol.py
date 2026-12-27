@@ -213,7 +213,3 @@ class LinakDpi1cProtocolTest(unittest.TestCase):
         self.assertAlmostEqual(physical_stop_target_height(83.0, 0.0), 83.0)
         self.assertAlmostEqual(physical_stop_target_height(124.8, 1.2), 125.0)
         self.assertAlmostEqual(physical_stop_target_height(60.2, -1.2), 60.0)
-
-
-if __name__ == "__main__":
-    unittest.main()
