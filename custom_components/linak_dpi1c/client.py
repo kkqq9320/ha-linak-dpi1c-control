@@ -470,11 +470,14 @@ class LinakDpi1cClient:
                 await self._client.write_gatt_char(
                     CONFIG_CHAR_UUID, command_one_touch_read(), response=False
                 )
-            except BleakError:
+            except (BleakError, TimeoutError):
                 await self._async_disconnect_client()
                 raise LinakDpi1cError(
                     "Failed to initialize authenticated LINAK DPI1C Bluetooth session"
                 ) from None
+            except asyncio.CancelledError:
+                await self._async_disconnect_client()
+                raise
             self.data.connected = True
             self._publish()
             return self._client
@@ -656,7 +659,7 @@ class LinakDpi1cClient:
         if client:
             try:
                 await client.disconnect()
-            except BleakError:
+            except (BleakError, TimeoutError):
                 _LOGGER.debug("Error while disconnecting LINAK DPI1C")
         self._cancel_status_resync()
         self.data.connected = False

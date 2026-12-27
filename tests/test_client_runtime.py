@@ -166,6 +166,15 @@ class _FakeEntry:
         return callback
 
 
+def _fake_ble_client():
+    return SimpleNamespace(
+        is_connected=True,
+        start_notify=AsyncMock(),
+        write_gatt_char=AsyncMock(),
+        disconnect=AsyncMock(),
+    )
+
+
 class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
     def _client(self):
         client = client_module.LinakDpi1cClient(
@@ -1300,6 +1309,77 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result, device)
         request_active_scan.assert_not_awaited()
         process_advertisements.assert_awaited_once()
+
+    async def test_connection_setup_timeout_cleans_up_before_retry(self) -> None:
+        client = self._client()
+        client._async_ble_device = AsyncMock(return_value=object())
+        failed_client = _fake_ble_client()
+        failed_client.start_notify.side_effect = TimeoutError(SENSITIVE_DIAGNOSTIC_CANARY)
+        replacement = _fake_ble_client()
+        connect = AsyncMock(side_effect=[failed_client, replacement])
+
+        with patch.object(client_module, "establish_connection", connect):
+            with self.assertRaises(client_module.LinakDpi1cError) as raised:
+                await client._async_client()
+
+            self.assertEqual(
+                str(raised.exception),
+                "Failed to initialize authenticated LINAK DPI1C Bluetooth session",
+            )
+            self.assertTrue(raised.exception.__suppress_context__)
+            failed_client.disconnect.assert_awaited_once()
+            self.assertIsNone(client._client)
+            self.assertFalse(client.data.connected)
+            self.assertIs(await client._async_client(), replacement)
+
+        self.assertEqual(connect.await_count, 2)
+        self.assertTrue(client.data.connected)
+
+    async def test_cancelled_connection_setup_cleans_up_before_retry(self) -> None:
+        notify_started = asyncio.Event()
+
+        async def start_notify(*_args) -> None:
+            notify_started.set()
+            await asyncio.Event().wait()
+
+        client = self._client()
+        client._async_ble_device = AsyncMock(return_value=object())
+        cancelled_client = _fake_ble_client()
+        cancelled_client.start_notify.side_effect = start_notify
+        replacement = _fake_ble_client()
+        connect = AsyncMock(side_effect=[cancelled_client, replacement])
+
+        with patch.object(client_module, "establish_connection", connect):
+            setup = asyncio.create_task(client._async_client())
+            await notify_started.wait()
+            setup.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await setup
+
+            cancelled_client.disconnect.assert_awaited_once()
+            self.assertIsNone(client._client)
+            self.assertFalse(client.data.connected)
+            self.assertIs(await client._async_client(), replacement)
+
+        self.assertEqual(connect.await_count, 2)
+        self.assertTrue(client.data.connected)
+
+    async def test_disconnect_timeout_still_publishes_disconnected(self) -> None:
+        client = self._client()
+        client.data.connected = True
+        client._client = _fake_ble_client()
+        client._client.disconnect.side_effect = TimeoutError(SENSITIVE_DIAGNOSTIC_CANARY)
+
+        with self.assertLogs(client_module._LOGGER, level="DEBUG") as captured:
+            await client.async_disconnect()
+
+        self.assertIsNone(client._client)
+        self.assertFalse(client.data.connected)
+        client._publish.assert_called_once()
+        self.assertEqual(
+            captured.output,
+            [f"DEBUG:{client_module.__name__}:Error while disconnecting LINAK DPI1C"],
+        )
 
 
 class LinakDpi1cCoordinatorRuntimeTest(unittest.IsolatedAsyncioTestCase):
