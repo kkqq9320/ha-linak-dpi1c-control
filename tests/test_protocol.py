@@ -8,8 +8,6 @@ from custom_components.linak_dpi1c.protocol import (
     cm_to_raw,
     command_delete_preset,
     command_heartbeat,
-    command_manual_down,
-    command_manual_up,
     command_name_read,
     command_name_write,
     command_preset_read,
@@ -30,9 +28,7 @@ from custom_components.linak_dpi1c.protocol import (
 
 
 class LinakDpi1cProtocolTest(unittest.TestCase):
-    def test_manual_motion_commands_match_app_capture(self) -> None:
-        self.assertEqual(command_manual_up(), bytes.fromhex("4700"))
-        self.assertEqual(command_manual_down(), bytes.fromhex("4600"))
+    def test_stop_and_heartbeat_commands_match_app_capture(self) -> None:
         self.assertEqual(command_stop(), bytes.fromhex("ff00"))
         self.assertEqual(command_heartbeat(), bytes.fromhex("0180"))
 
@@ -84,9 +80,9 @@ class LinakDpi1cProtocolTest(unittest.TestCase):
         self.assertEqual(command_name_write("DESK"), bytes.fromhex("7f26804445534b"))
         self.assertEqual(normalize_desk_name(" DESK "), "DESK")
         with self.assertRaises(ValueError):
-            command_name_write("책상")
+            normalize_desk_name("책상")
         with self.assertRaises(ValueError):
-            command_name_write("1234567890123")
+            normalize_desk_name("1234567890123")
 
     def test_current_height_and_keylock_commands(self) -> None:
         self.assertEqual(

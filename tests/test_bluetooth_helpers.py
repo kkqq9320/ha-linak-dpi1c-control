@@ -25,14 +25,8 @@ class LinakDpi1cBluetoothHelpersTest(unittest.TestCase):
         self.assertFalse(has_linak_service(["1800", "1801"]))
 
     def test_desker_advertisement_matches_without_service_uuid(self) -> None:
-        self.assertTrue(looks_like_linak_advertisement("DESKER", [], {}))
-        self.assertFalse(
-            looks_like_linak_advertisement(
-                None,
-                [],
-                {164: b"\x05\x00\x90(\x02\x06"},
-            )
-        )
+        self.assertTrue(looks_like_linak_advertisement("DESKER", []))
+        self.assertFalse(looks_like_linak_advertisement(None, []))
 
     def test_bluetooth_address_matches_normalized_address(self) -> None:
         service_info = SimpleNamespace(address="02:00:00:00:aa:01")

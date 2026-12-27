@@ -94,16 +94,6 @@ def _raw_bytes(height_cm: float, base_height_cm: float) -> bytes:
     return cm_to_raw(height_cm, base_height_cm).to_bytes(2, "little")
 
 
-def command_manual_up() -> bytes:
-    """Return the app-style manual up command."""
-    return bytes((0x47, 0x00))
-
-
-def command_manual_down() -> bytes:
-    """Return the app-style manual down command."""
-    return bytes((0x46, 0x00))
-
-
 def command_stop() -> bytes:
     return bytes((0xFF, 0x00))
 
@@ -165,8 +155,7 @@ def command_name_read() -> bytes:
 
 
 def command_name_write(name: str) -> bytes:
-    encoded = normalize_desk_name(name).encode("ascii")
-    return bytes((0x7F, 0x26, 0x80)) + encoded
+    return bytes((0x7F, 0x26, 0x80)) + name.encode("ascii")
 
 
 def normalize_desk_name(name: str) -> str:
