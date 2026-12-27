@@ -137,6 +137,7 @@ class LinakDpi1cClient:
         self._released = False
         self._last_malformed_notification_log: float | None = None
         self._status_resync_handle: asyncio.TimerHandle | None = None
+        self._status_resync_task: asyncio.Task[None] | None = None
         self._status_notification_count = 0
 
     @property
@@ -308,19 +309,24 @@ class LinakDpi1cClient:
     async def async_stop(self) -> None:
         """Stop the desk."""
         self._invalidate_move_requests()
-        async with self._movement_lock:
-            self._move_restart_required = False
-            self._move_restart_handshake_required = False
-            was_ble_move = self._is_move_task_active()
-            await self._async_cancel_move_task()
-            await self._write_ctrl(command_stop())
-            if not was_ble_move:
-                await self._write_physical_stop_target()
-            await asyncio.sleep(0.1)
-            await self._write_move(command_heartbeat())
-            self.data.moving = False
-            self.data.direction = "stopped"
-            self._publish()
+        self._cancel_status_resync(cancel_read=True)
+        try:
+            async with self._movement_lock:
+                self._move_restart_required = False
+                self._move_restart_handshake_required = False
+                was_ble_move = self._is_move_task_active()
+                await self._async_cancel_move_task()
+                self._cancel_status_resync(cancel_read=True)
+                await self._write_ctrl(command_stop())
+                if not was_ble_move:
+                    await self._write_physical_stop_target()
+                await asyncio.sleep(0.1)
+                await self._write_move(command_heartbeat())
+                self.data.moving = False
+                self.data.direction = "stopped"
+                self._publish()
+        finally:
+            self._reschedule_status_resync()
 
     async def async_save_preset(self, slot: int) -> None:
         """Save the current height to a preset slot."""
@@ -873,15 +879,29 @@ class LinakDpi1cClient:
                 MOVING_STATUS_RESYNC_DELAY, self._start_status_resync
             )
 
-    def _cancel_status_resync(self) -> None:
+    def _cancel_status_resync(self, *, cancel_read: bool = False) -> None:
         if self._status_resync_handle is not None:
             self._status_resync_handle.cancel()
             self._status_resync_handle = None
+        if (
+            cancel_read
+            and self._status_resync_task is not None
+            and self._status_resync_task is not asyncio.current_task()
+        ):
+            self._status_resync_task.cancel()
+            self._status_resync_task = None
 
     @callback
     def _start_status_resync(self) -> None:
-        self._status_resync_handle = None
-        self.hass.async_create_task(self._async_resync_status())
+        # A new timer can fire while the previous read still holds the lock.
+        self._cancel_status_resync(cancel_read=True)
+        task = self.hass.async_create_task(self._async_resync_status())
+        self._status_resync_task = task
+        task.add_done_callback(self._status_resync_done)
+
+    def _status_resync_done(self, task: asyncio.Task[None]) -> None:
+        if self._status_resync_task is task:
+            self._status_resync_task = None
 
     async def _async_resync_status(self) -> None:
         """Read the status characteristic once without reconnecting."""
