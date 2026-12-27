@@ -1315,7 +1315,9 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         client = self._client()
         client._async_ble_device = AsyncMock(return_value=object())
         failed_client = _fake_ble_client()
-        failed_client.start_notify.side_effect = TimeoutError(SENSITIVE_DIAGNOSTIC_CANARY)
+        failed_client.start_notify.side_effect = TimeoutError(
+            SENSITIVE_DIAGNOSTIC_CANARY
+        )
         replacement = _fake_ble_client()
         connect = AsyncMock(side_effect=[failed_client, replacement])
 
@@ -1369,7 +1371,9 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         client = self._client()
         client.data.connected = True
         client._client = _fake_ble_client()
-        client._client.disconnect.side_effect = TimeoutError(SENSITIVE_DIAGNOSTIC_CANARY)
+        client._client.disconnect.side_effect = TimeoutError(
+            SENSITIVE_DIAGNOSTIC_CANARY
+        )
 
         with self.assertLogs(client_module._LOGGER, level="DEBUG") as captured:
             await client.async_disconnect()
@@ -1381,6 +1385,85 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             captured.output,
             [f"DEBUG:{client_module.__name__}:Error while disconnecting LINAK DPI1C"],
         )
+
+    async def test_setting_follow_up_does_not_reconnect_after_release(self) -> None:
+        write_started = asyncio.Event()
+        finish_write = asyncio.Event()
+
+        async def write_name(*_args, **_kwargs) -> None:
+            write_started.set()
+            await finish_write.wait()
+
+        client = self._client()
+        client._async_ble_device = AsyncMock(return_value=object())
+        original = _fake_ble_client()
+        original.write_gatt_char.side_effect = write_name
+        client._client = original
+        client.data.connected = True
+        replacement = _fake_ble_client()
+        connect = AsyncMock(return_value=replacement)
+
+        with patch.object(client_module, "establish_connection", connect):
+            set_name = asyncio.create_task(client.async_set_name("New Desk"))
+            await write_started.wait()
+            release = asyncio.create_task(client.async_release_connection())
+            await asyncio.sleep(0)
+            self.assertTrue(client.released)
+            finish_write.set()
+            await asyncio.gather(set_name, release)
+
+            self.assertTrue(client.released)
+            self.assertIsNone(client._client)
+            connect.assert_not_awaited()
+            original.disconnect.assert_awaited_once()
+            original.write_gatt_char.assert_awaited_once_with(
+                client_module.CONFIG_CHAR_UUID,
+                client_module.command_name_write("New Desk"),
+                response=False,
+            )
+            replacement.write_gatt_char.assert_not_awaited()
+
+            await client.async_set_name("Other Desk")
+            connect.assert_awaited_once()
+            self.assertFalse(client.released)
+
+    async def test_setting_follow_up_reads_use_existing_connection(self) -> None:
+        cases = (
+            (
+                "async_set_keylock",
+                True,
+                client_module.command_set_keylock(0x01, 0x0A),
+                client_module.command_keylock_read(),
+            ),
+            (
+                "async_set_one_touch",
+                True,
+                client_module.command_set_one_touch(True),
+                client_module.command_one_touch_read(),
+            ),
+            (
+                "async_set_name",
+                "New Desk",
+                client_module.command_name_write("New Desk"),
+                client_module.command_name_read(),
+            ),
+        )
+        for method, value, write, read in cases:
+            with self.subTest(method=method):
+                client = self._client()
+                ble_client = _fake_ble_client()
+                client._client = ble_client
+                client.data.connected = True
+
+                await getattr(client, method)(value)
+
+                self.assertEqual(
+                    [call.args for call in ble_client.write_gatt_char.await_args_list],
+                    [
+                        (client_module.CONFIG_CHAR_UUID, write),
+                        (client_module.CONFIG_CHAR_UUID, read),
+                    ],
+                )
 
 
 class LinakDpi1cCoordinatorRuntimeTest(unittest.IsolatedAsyncioTestCase):
@@ -1454,9 +1537,7 @@ class LinakDpi1cCoordinatorRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         await coordinator.async_shutdown()
 
                     self.assertTrue(publications)
-                    self.assertEqual(
-                        set(publications), {(False, timedelta(minutes=5))}
-                    )
+                    self.assertEqual(set(publications), {(False, timedelta(minutes=5))})
 
     async def test_disconnect_during_setup_keeps_normal_interval(self) -> None:
         coordinator, publications = self._coordinator()
