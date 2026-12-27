@@ -614,9 +614,13 @@ class LinakDpi1cClient:
     async def _async_abort_move(self, message: str, target_cm: float) -> None:
         """Stop a movement that exceeded a safety limit."""
         _LOGGER.warning(message, target_cm)
-        await self._write_ctrl(command_stop())
-        await asyncio.sleep(0.1)
-        await self._write_move(command_heartbeat())
+        try:
+            await self._write_ctrl(command_stop())
+            await asyncio.sleep(0.1)
+            await self._write_move(command_heartbeat())
+        except LinakDpi1cError as err:
+            _LOGGER.error("LINAK DPI1C movement failed: %s", err)
+            return
         self._set_stopped()
         if self.data.height_cm is not None:
             self.data.target_height_cm = round(self.data.height_cm, 1)
