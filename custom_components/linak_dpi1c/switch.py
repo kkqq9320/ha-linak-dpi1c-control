@@ -83,13 +83,11 @@ class LinakDpi1cConnectionSwitch(LinakDpi1cEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs: object) -> None:
         """Enable the connection and refresh desk data."""
-        data = await self.coordinator.client.async_resume_connection()
-        self.coordinator.async_set_updated_data(data)
+        await self.coordinator.client.async_resume_connection()
 
     async def async_turn_off(self, **kwargs: object) -> None:
         """Release the connection for another Bluetooth client."""
         await self.coordinator.client.async_release_connection()
-        self.coordinator.async_set_updated_data(self.coordinator.client.data)
 
 
 class LinakDpi1cSwitch(LinakDpi1cEntity, SwitchEntity):

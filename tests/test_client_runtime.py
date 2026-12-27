@@ -2159,6 +2159,10 @@ def _import_platform(platform: str) -> ModuleType:
             "SelectEntity": type("SelectEntity", (), {}),
             "SelectEntityDescription": Description,
         },
+        "homeassistant.components.switch": {
+            "SwitchEntity": type("SwitchEntity", (), {}),
+            "SwitchEntityDescription": Description,
+        },
         "homeassistant.helpers.device_registry": {"CONNECTION_BLUETOOTH": "bluetooth"},
         "homeassistant.helpers.entity": {
             "DeviceInfo": dict,
@@ -2226,3 +2230,31 @@ class LinakDpi1cEntityRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             (mode.current_option, timeout.current_option), ("Double tap", "6s")
         )
+
+    async def test_connection_switch_is_updated_after_every_turn(self) -> None:
+        switch = _import_platform("switch")
+        coordinator = self._coordinator()
+        entity = switch.LinakDpi1cConnectionSwitch(
+            coordinator, switch.CONNECTION_DESCRIPTION
+        )
+        published = []
+        coordinator.async_set_updated_data = lambda _data: published.append(
+            entity.is_on
+        )
+        ble_client = _fake_ble_client()
+        ble_client.read_gatt_char = AsyncMock(return_value=bytes.fromhex("d0070000"))
+        coordinator.client._async_ble_device = AsyncMock(return_value=object())
+
+        with patch.object(
+            client_module, "establish_connection", AsyncMock(return_value=ble_client)
+        ):
+            for step, turn, is_on in (
+                ("off without a desk", entity.async_turn_off, False),
+                ("on and connect", entity.async_turn_on, True),
+                ("on while connected", entity.async_turn_on, True),
+                ("off while connected", entity.async_turn_off, False),
+            ):
+                with self.subTest(step):
+                    published.clear()
+                    await turn()
+                    self.assertEqual(published[-1:], [is_on])
