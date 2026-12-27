@@ -1291,8 +1291,50 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
         self.assertFalse(client.data.moving)
 
+    async def test_cancelled_move_loop_does_not_schedule_resync(self) -> None:
+        client = self._client()
+        self.addCleanup(client._cancel_status_resync)
+        started = asyncio.Event()
+
+        async def write(_payload):
+            started.set()
+            await asyncio.Event().wait()
+
+        client._write_move.side_effect = write
+        client._move_task = asyncio.create_task(client._async_move_loop(100.0))
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await client._async_cancel_move_task()
+        self.assertIsNone(client._status_resync_handle)
+
+    async def test_late_resync_completion_keeps_newer_task(self) -> None:
+        client = self._client()
+        async with client._operation_lock:
+            client._start_status_resync()
+            older = client._status_resync_task
+            client._start_status_resync()
+            newer = client._status_resync_task
+            with self.assertRaises(asyncio.CancelledError):
+                await older
+            self.assertIs(client._status_resync_task, newer)
+        await newer
+
+    async def test_arrival_clears_motion(self) -> None:
+        client = self._client()
+        client.data.speed = 0.05
+        client.data.direction = "up"
+
+        await client._async_move_loop(80.0)
+
+        client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
+        self.assertEqual(
+            (client.data.speed, client.data.moving, client.data.direction),
+            (0.0, False, "stopped"),
+        )
+
     async def test_movement_write_failure_is_consumed_and_updates_state(self) -> None:
         client = self._client()
+        client.data.speed = 1.0
+        client.data.direction = "up"
         client._write_move.side_effect = client_module.LinakDpi1cError("write failed")
 
         with (
@@ -1301,6 +1343,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         ):
             await client._async_move_loop(100.0)
 
+        self.assertEqual(client.data.speed, 0.0)
         self.assertFalse(client.data.moving)
         self.assertEqual(client.data.direction, "stopped")
         self.assertEqual(client.data.target_height_cm, 80.0)
