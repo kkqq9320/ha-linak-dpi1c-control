@@ -136,6 +136,7 @@ class LinakDpi1cClient:
         self._move_restart_handshake_required = False
         self._released = False
         self._last_malformed_notification_log: float | None = None
+        self._stops_in_progress = 0
         self._status_resync_handle: asyncio.TimerHandle | None = None
         self._status_resync_task: asyncio.Task[None] | None = None
         self._status_notification_count = 0
@@ -308,14 +309,14 @@ class LinakDpi1cClient:
     async def async_stop(self) -> None:
         """Stop the desk."""
         self._invalidate_move_requests()
-        self._cancel_status_resync(cancel_read=True)
+        self._stops_in_progress += 1
         try:
+            self._cancel_status_resync(cancel_read=True)
             async with self._movement_lock:
                 self._move_restart_required = False
                 self._move_restart_handshake_required = False
                 was_ble_move = self._is_move_task_active()
                 await self._async_cancel_move_task()
-                self._cancel_status_resync(cancel_read=True)
                 await self._write_ctrl(command_stop())
                 if not was_ble_move:
                     await self._write_physical_stop_target()
@@ -324,6 +325,7 @@ class LinakDpi1cClient:
                 self._set_stopped()
                 self._publish()
         finally:
+            self._stops_in_progress -= 1
             self._reschedule_status_resync()
 
     async def async_save_preset(self, slot: int) -> None:
@@ -888,7 +890,11 @@ class LinakDpi1cClient:
     def _reschedule_status_resync(self) -> None:
         """Re-read status if a moving state outside an HA move goes silent."""
         self._cancel_status_resync()
-        if self.data.moving and not self._is_move_task_active():
+        if (
+            not self._stops_in_progress
+            and self.data.moving
+            and not self._is_move_task_active()
+        ):
             self._status_resync_handle = self.hass.loop.call_later(
                 MOVING_STATUS_RESYNC_DELAY, self._start_status_resync
             )
