@@ -1,5 +1,3 @@
-"""Constants for the LINAK DPI1C integration."""
-
 from homeassistant.const import Platform
 
 DOMAIN = "linak_dpi1c"

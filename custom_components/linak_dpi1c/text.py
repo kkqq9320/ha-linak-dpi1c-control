@@ -1,5 +1,3 @@
-"""Text entities for LINAK DPI1C."""
-
 from __future__ import annotations
 
 from homeassistant.components.text import TextEntity, TextEntityDescription, TextMode
@@ -29,14 +27,11 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up LINAK DPI1C text entities."""
     coordinator: LinakDpi1cCoordinator = entry.runtime_data
     async_add_entities([LinakDpi1cNameText(coordinator, NAME_DESCRIPTION)])
 
 
 class LinakDpi1cNameText(LinakDpi1cEntity, TextEntity):
-    """Desk name text entity."""
-
     @property
     def native_value(self) -> str | None:
         """Return the desk name stored in the controller."""
@@ -45,5 +40,4 @@ class LinakDpi1cNameText(LinakDpi1cEntity, TextEntity):
         return self.coordinator.data.name
 
     async def async_set_value(self, value: str) -> None:
-        """Set desk name."""
         await self.coordinator.client.async_set_name(value)

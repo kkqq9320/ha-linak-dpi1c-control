@@ -1,5 +1,3 @@
-"""Shared entity helpers for LINAK DPI1C."""
-
 from __future__ import annotations
 
 from homeassistant.helpers import device_registry as dr
@@ -11,8 +9,6 @@ from .coordinator import LinakDpi1cCoordinator
 
 
 class LinakDpi1cEntity(CoordinatorEntity[LinakDpi1cCoordinator]):
-    """Base entity for a LINAK DPI1C desk."""
-
     _attr_has_entity_name = True
 
     def __init__(
@@ -20,7 +16,6 @@ class LinakDpi1cEntity(CoordinatorEntity[LinakDpi1cCoordinator]):
         coordinator: LinakDpi1cCoordinator,
         description: EntityDescription,
     ) -> None:
-        """Initialize the entity."""
         super().__init__(coordinator)
         self.entity_description = description
         self._attr_unique_id = f"{coordinator.address}_{description.key}"
