@@ -55,7 +55,3 @@ class LinakDpi1cBluetoothHelpersTest(unittest.TestCase):
 
         self.assertIs(options["pair"], True)
         self.assertGreaterEqual(options["timeout"], 30.0)
-
-
-if __name__ == "__main__":
-    unittest.main()
