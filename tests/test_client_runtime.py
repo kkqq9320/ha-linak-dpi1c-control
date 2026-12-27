@@ -776,15 +776,15 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             call.args[1] for call in ble_client.write_gatt_char.await_args_list
         )
         self.assertNotIn(
-            client_module.command_target_height(110.0, client._height_base_cm),
+            client_module.command_target_height(110.0, client.data.height_base_cm),
             written_payloads,
         )
         self.assertNotIn(
-            client_module.command_target_height(100.0, client._height_base_cm),
+            client_module.command_target_height(100.0, client.data.height_base_cm),
             written_payloads,
         )
         self.assertIn(
-            client_module.command_target_height(70.0, client._height_base_cm),
+            client_module.command_target_height(70.0, client.data.height_base_cm),
             written_payloads,
         )
 
@@ -810,11 +810,11 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             call.args[1] for call in ble_client.write_gatt_char.await_args_list
         ]
         self.assertNotIn(
-            client_module.command_target_height(110.0, client._height_base_cm),
+            client_module.command_target_height(110.0, client.data.height_base_cm),
             written_payloads,
         )
         self.assertIn(
-            client_module.command_target_height(90.0, client._height_base_cm),
+            client_module.command_target_height(90.0, client.data.height_base_cm),
             written_payloads,
         )
 
@@ -843,7 +843,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             "^Failed to write BLE command$",
         ):
             await client._async_write_setup_target(
-                client_module.command_target_height(110.0, client._height_base_cm),
+                client_module.command_target_height(110.0, client.data.height_base_cm),
                 client._move_request_generation,
                 setup_interrupt,
             )
@@ -886,7 +886,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn(client_module.command_heartbeat(), written_payloads)
         self.assertIn(
-            client_module.command_target_height(90.0, client._height_base_cm),
+            client_module.command_target_height(90.0, client.data.height_base_cm),
             written_payloads,
         )
 
@@ -931,7 +931,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(stop_interrupted_delay)
         written_payloads = [call.args[0] for call in client._write_move.await_args_list]
         self.assertNotIn(
-            client_module.command_target_height(110.0, client._height_base_cm),
+            client_module.command_target_height(110.0, client.data.height_base_cm),
             written_payloads,
         )
 
@@ -1742,6 +1742,49 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         client._write_config.assert_not_awaited()
 
+    def test_preset_height_follows_a_base_change_and_a_cleared_slot(self) -> None:
+        client = self._client()
+        client._config_callback(None, bytearray.fromhex("0103016419"))
+        client._config_callback(None, bytearray.fromhex("0105020000d007"))
+        self.assertEqual(client.data.preset_heights[2], 85.0)
+
+        client._config_callback(None, bytearray.fromhex("010301401f"))
+        self.assertEqual(client.data.preset_heights[2], 100.0)
+
+        client._config_callback(None, bytearray.fromhex("0103020100"))
+        self.assertIsNone(client.data.preset_heights[2])
+
+    async def test_saved_and_deleted_preset_heights(self) -> None:
+        client = self._client()
+        client._set_height_base(65.0)
+        client.data.height_cm = 90.0
+
+        async def base_changes_during_write(_payload) -> None:
+            client._set_height_base(80.0)
+
+        client._write_config = AsyncMock(side_effect=base_changes_during_write)
+        await client.async_save_preset(0)
+        self.assertEqual(client.data.preset_heights[0], 105.0)
+
+        await client.async_delete_preset(0)
+        self.assertEqual(
+            (client.data.preset_raw_heights[0], client.data.preset_heights[0]),
+            (None, None),
+        )
+
+    async def test_keylock_off_then_on_reuses_mode_and_timeout(self) -> None:
+        client = self._client()
+        client._write_config = AsyncMock()
+
+        await client.async_set_keylock(True, mode=0x02, timeout=6)
+        await client.async_set_keylock(False)
+        await client.async_set_keylock(True)
+
+        self.assertEqual(
+            [call.args[0].hex() for call in client._write_config.await_args_list],
+            ["7f3f80000206", "7f3f80000000", "7f3f80000206"],
+        )
+
 
 class LinakDpi1cCoordinatorRuntimeTest(unittest.IsolatedAsyncioTestCase):
     def _coordinator(self):
@@ -2091,3 +2134,95 @@ class IntegrationSetupRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(raised.__cause__, TimeoutError)
         self.assertTrue(refresh_cancelled.is_set())
         forward_setups.assert_not_awaited()
+
+
+def _import_platform(platform: str) -> ModuleType:
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True, kw_only=True)
+    class Description:
+        key: str
+        translation_key: str | None = None
+        name: str | None = None
+        icon: str | None = None
+        entity_category: str | None = None
+
+    class CoordinatorEntity:
+        def __class_getitem__(cls, _item):
+            return cls
+
+        def __init__(self, coordinator) -> None:
+            self.coordinator = coordinator
+
+    surface = {
+        "homeassistant.components.select": {
+            "SelectEntity": type("SelectEntity", (), {}),
+            "SelectEntityDescription": Description,
+        },
+        "homeassistant.helpers.device_registry": {"CONNECTION_BLUETOOTH": "bluetooth"},
+        "homeassistant.helpers.entity": {
+            "DeviceInfo": dict,
+            "EntityDescription": Description,
+        },
+        "homeassistant.helpers.entity_platform": {
+            "AddConfigEntryEntitiesCallback": object,
+        },
+    }
+    modules = {name: ModuleType(name) for name in surface}
+    for name, members in surface.items():
+        modules[name].__dict__.update(members)
+
+    with (
+        patch.dict(sys.modules, modules),
+        patch.object(
+            sys.modules["homeassistant.const"],
+            "EntityCategory",
+            SimpleNamespace(CONFIG="config"),
+            create=True,
+        ),
+        patch.object(
+            sys.modules["homeassistant.helpers.update_coordinator"],
+            "CoordinatorEntity",
+            CoordinatorEntity,
+            create=True,
+        ),
+    ):
+        return importlib.import_module(f"custom_components.linak_dpi1c.{platform}")
+
+
+class LinakDpi1cEntityRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    def _coordinator(self):
+        client = client_module.LinakDpi1cClient(
+            _FakeHass(), "02:00:00:00:AA:01", "Desk"
+        )
+        return coordinator_module.LinakDpi1cCoordinator(
+            client.hass, _FakeEntry(), client
+        )
+
+    async def test_keylock_selects_show_and_change_their_own_setting(self) -> None:
+        select = _import_platform("select")
+        coordinator = self._coordinator()
+        coordinator.data = coordinator.client.data
+        coordinator.client._write_config = AsyncMock()
+        mode, timeout = (
+            select.LinakDpi1cSelect(coordinator, description)
+            for description in select.SELECTS
+        )
+        self.assertEqual(
+            (mode.current_option, timeout.current_option),
+            ("Double tap, second press to drive", "10s"),
+        )
+
+        await mode.async_select_option("Double tap")
+        await timeout.async_select_option("6s")
+
+        self.assertEqual(
+            [
+                call.args[0].hex()
+                for call in coordinator.client._write_config.await_args_list
+            ],
+            ["7f3f8000020a", "7f3f80000206"],
+        )
+        self.assertEqual(
+            (mode.current_option, timeout.current_option), ("Double tap", "6s")
+        )

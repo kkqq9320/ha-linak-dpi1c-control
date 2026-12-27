@@ -115,7 +115,6 @@ class LinakDpi1cClient:
         self.address = address
         self.device_name = device_name
         self.data = LinakDpi1cData(name=device_name, target_height_cm=None)
-        self._height_base_cm = BASE_HEIGHT_CM
         self._data_callback: Callable[[LinakDpi1cData], None] | None = None
         self._connection_lost_callback: Callable[[], None] | None = None
         self._client: BleakClient | None = None
@@ -266,7 +265,7 @@ class LinakDpi1cClient:
                         return
 
                 if not await self._async_write_setup_target(
-                    command_target_height(target, self._height_base_cm),
+                    command_target_height(target, self.data.height_base_cm),
                     request_generation,
                     setup_interrupt,
                 ):
@@ -285,12 +284,12 @@ class LinakDpi1cClient:
 
     async def async_move_up(self) -> None:
         await self._async_move_to_resolved_height(
-            lambda: target_max_height_cm(self._height_base_cm)
+            lambda: target_max_height_cm(self.data.height_base_cm)
         )
 
     async def async_move_down(self) -> None:
         await self._async_move_to_resolved_height(
-            lambda: target_min_height_cm(self._height_base_cm)
+            lambda: target_min_height_cm(self.data.height_base_cm)
         )
 
     async def async_stop(self) -> None:
@@ -319,20 +318,16 @@ class LinakDpi1cClient:
             height = self.data.height_cm
             if height is None:
                 raise LinakDpi1cError("Current height is unknown")
-            base_height_cm = self._height_base_cm
+            base_height_cm = self.data.height_base_cm
             preset_raw = cm_to_raw(height, base_height_cm)
             await self._write_config(command_save_preset(slot, height, base_height_cm))
-            self.data.preset_raw_heights[slot] = preset_raw
-            self.data.preset_heights[slot] = round(
-                raw_to_cm(preset_raw, self._height_base_cm), 1
-            )
+            self._set_preset(slot, preset_raw)
             self._publish()
 
     async def async_delete_preset(self, slot: int) -> None:
         async with self._movement_lock:
             await self._write_config(command_delete_preset(slot))
-            self.data.preset_raw_heights[slot] = None
-            self.data.preset_heights[slot] = None
+            self._set_preset(slot, None)
             self._publish()
 
     async def async_move_to_preset(self, slot: int) -> None:
@@ -343,7 +338,7 @@ class LinakDpi1cClient:
             raw_height = self.data.preset_raw_heights[slot]
             if raw_height is None:
                 raise LinakDpi1cError(f"Preset {slot + 1} is not loaded")
-            return raw_to_cm(raw_height, self._height_base_cm)
+            return raw_to_cm(raw_height, self.data.height_base_cm)
 
         await self._async_move_to_resolved_height(resolve_target)
 
@@ -377,35 +372,26 @@ class LinakDpi1cClient:
                 )
             await self._write_config(command_set_current_height(base_height_cm))
             self._set_height_base(base_height_cm)
-            raw_height = self.data.raw_height or 0
-            self.data.height_cm = raw_to_cm(raw_height, self._height_base_cm)
+            self.data.height_cm = raw_to_cm(
+                self.data.raw_height, self.data.height_base_cm
+            )
             self.data.target_height_cm = round(self.data.height_cm, 1)
             self._publish()
 
     async def async_set_keylock(
         self, enabled: bool, mode: int | None = None, timeout: int | None = None
     ) -> None:
-        if enabled:
-            mode = mode if mode is not None else self.data.keylock_mode or 0x01
-            timeout = (
-                timeout if timeout is not None else self.data.keylock_timeout or 0x0A
-            )
-        else:
-            mode = 0
-            timeout = 0
-        await self._write_config(command_set_keylock(mode, timeout))
+        mode = self.data.keylock_mode if mode is None else mode
+        timeout = self.data.keylock_timeout if timeout is None else timeout
+        await self._write_config(
+            command_set_keylock(mode if enabled else 0, timeout if enabled else 0)
+        )
         self.data.keylock_enabled = enabled
         if enabled:
             self.data.keylock_mode = mode
             self.data.keylock_timeout = timeout
         self._publish()
         await self._write_config_if_connected(command_keylock_read())
-
-    async def async_set_keylock_mode(self, mode: int) -> None:
-        await self.async_set_keylock(True, mode=mode, timeout=self.data.keylock_timeout)
-
-    async def async_set_keylock_timeout(self, timeout: int) -> None:
-        await self.async_set_keylock(True, mode=self.data.keylock_mode, timeout=timeout)
 
     async def async_set_one_touch(self, enabled: bool) -> None:
         await self._write_config(command_set_one_touch(enabled))
@@ -558,7 +544,7 @@ class LinakDpi1cClient:
                     break
 
                 await self._write_move(
-                    command_target_height(target_cm, self._height_base_cm)
+                    command_target_height(target_cm, self.data.height_base_cm)
                 )
                 await asyncio.sleep(MOVE_COMMAND_INTERVAL)
         except LinakDpi1cError as err:
@@ -621,9 +607,9 @@ class LinakDpi1cClient:
         if self.data.height_cm is None:
             return
         target = physical_stop_target_height(
-            self.data.height_cm, self.data.speed, self._height_base_cm
+            self.data.height_cm, self.data.speed, self.data.height_base_cm
         )
-        await self._write_move(command_target_height(target, self._height_base_cm))
+        await self._write_move(command_target_height(target, self.data.height_base_cm))
 
     async def _write_ctrl(self, payload: bytes) -> None:
         await self._write(CTRL_CHAR_UUID, payload)
@@ -753,22 +739,24 @@ class LinakDpi1cClient:
     def _clamp_target_height(self, height_cm: float) -> float:
         """Clamp a display target height to the calibrated desk travel range."""
         return min(
-            max(height_cm, target_min_height_cm(self._height_base_cm)),
-            target_max_height_cm(self._height_base_cm),
+            max(height_cm, target_min_height_cm(self.data.height_base_cm)),
+            target_max_height_cm(self.data.height_base_cm),
         )
 
     def _set_height_base(self, base_height_cm: float) -> None:
         """Set the calibrated raw-height base and refresh derived display values."""
-        self._height_base_cm = round(base_height_cm, 2)
-        self.data.height_base_cm = self._height_base_cm
+        self.data.height_base_cm = round(base_height_cm, 2)
         self._refresh_preset_heights()
 
     def _refresh_preset_heights(self) -> None:
         for slot, raw_height in enumerate(self.data.preset_raw_heights):
-            if raw_height is not None:
-                self.data.preset_heights[slot] = round(
-                    raw_to_cm(raw_height, self._height_base_cm), 1
-                )
+            self._set_preset(slot, raw_height)
+
+    def _set_preset(self, slot: int, raw: int | None) -> None:
+        self.data.preset_raw_heights[slot] = raw
+        self.data.preset_heights[slot] = (
+            None if raw is None else round(raw_to_cm(raw, self.data.height_base_cm), 1)
+        )
 
     @callback
     def _disconnected_callback(self, client: BleakClient) -> None:
@@ -806,20 +794,11 @@ class LinakDpi1cClient:
         if notification.current_height_cm is not None:
             self._set_height_base(notification.current_height_cm)
             raw_height = self.data.raw_height or 0
-            self.data.height_cm = raw_to_cm(raw_height, self._height_base_cm)
+            self.data.height_cm = raw_to_cm(raw_height, self.data.height_base_cm)
             if not self.data.moving and not self._is_move_task_active():
                 self.data.target_height_cm = round(self.data.height_cm, 1)
         if notification.preset_slot is not None:
-            self.data.preset_raw_heights[notification.preset_slot] = (
-                notification.preset_raw
-            )
-            if notification.preset_raw is None:
-                self.data.preset_heights[notification.preset_slot] = None
-            else:
-                self.data.preset_heights[notification.preset_slot] = round(
-                    raw_to_cm(notification.preset_raw, self._height_base_cm),
-                    1,
-                )
+            self._set_preset(notification.preset_slot, notification.preset_raw)
         if notification.keylock_enabled is not None:
             self.data.keylock_enabled = notification.keylock_enabled
         if notification.keylock_mode is not None and notification.keylock_mode != 0:
@@ -852,7 +831,7 @@ class LinakDpi1cClient:
             self._handle_status(bytes(payload))
 
     def _handle_status(self, payload: bytes, *, notification: bool = False) -> None:
-        status = decode_status_notification(payload, self._height_base_cm)
+        status = decode_status_notification(payload, self.data.height_base_cm)
         if notification:
             self._status_notification_count += 1
         self.data.height_cm = status.height_cm
