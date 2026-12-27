@@ -1136,6 +1136,22 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.data.target_height_cm, 100.0)
         await client._async_cancel_move_task()
 
+    async def test_current_height_reply_does_not_replace_active_move_target(self) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(is_connected=True, write_gatt_char=AsyncMock())
+        client._status_callback(None, bytearray.fromhex("d0070000"))
+        await client.async_move_to_height(100.0)
+        move_task = client._move_task
+        self.addAsyncCleanup(client._async_cancel_move_task)
+        self.addCleanup(client._cancel_status_resync)
+
+        client._config_callback(None, bytearray.fromhex("0103017017"))
+        client._status_callback(None, bytearray.fromhex("0c086400"))
+
+        self.assertEqual(client.data.target_height_cm, 100.0)
+        self.assertIs(client._move_task, move_task)
+        self.assertTrue(client._is_move_task_active())
+
     def _client_with_status_read(self, read: AsyncMock):
         client = self._client()
         client.hass = _TaskRecordingHass()
