@@ -122,8 +122,8 @@ class LinakDpi1cConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         client = LinakDpi1cClient(self.hass, address, device_name)
         try:
             await client.async_refresh()
-        except LinakDpi1cError:
-            _LOGGER.error("Unable to validate LINAK DPI1C desk")
+        except LinakDpi1cError as err:
+            _LOGGER.error("Unable to validate LINAK DPI1C desk: %s", err)
             return "cannot_connect"
         finally:
             await client.async_disconnect()
