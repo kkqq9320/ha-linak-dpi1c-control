@@ -102,7 +102,10 @@ def command_stop() -> bytes:
 
 
 def command_heartbeat() -> bytes:
-    """Return the move characteristic heartbeat command."""
+    """Return the move characteristic command that ends a target movement.
+
+    Desk Connect sends it with every stop command, also after an arrival.
+    """
     return bytes((0x01, 0x80))
 
 

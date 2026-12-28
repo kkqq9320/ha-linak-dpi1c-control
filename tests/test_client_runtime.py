@@ -1039,10 +1039,10 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await client._async_move_loop(100.0)
 
         client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
-        self.assertEqual(client._write_move.await_count, 2)
-        self.assertNotIn(
-            client_module.command_heartbeat(),
+        target = client_module.command_target_height(100.0)
+        self.assertEqual(
             [call.args[0] for call in client._write_move.await_args_list],
+            [target, target, client_module.command_heartbeat()],
         )
         self.assertEqual(client.data.target_height_cm, 99.8)
 
@@ -1219,6 +1219,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         await client._async_move_loop(80.0)
 
         client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
+        client._write_move.assert_awaited_once_with(client_module.command_heartbeat())
         self.assertEqual(
             (client.data.speed, client.data.moving, client.data.direction),
             (0.0, False, "stopped"),
