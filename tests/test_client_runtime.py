@@ -959,25 +959,29 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         )
 
     @patch.object(client_module, "MOVE_RESTART_DELAY", 0.0)
-    async def test_stop_clears_speed_before_a_move_in_the_opposite_direction(
-        self,
-    ) -> None:
-        client = self._client()
-        client._client = SimpleNamespace(is_connected=True, write_gatt_char=AsyncMock())
-        self.addCleanup(client._cancel_status_resync)
-        self.addAsyncCleanup(client._async_cancel_move_task)
-        client._status_callback(None, bytearray.fromhex("d0076400"))
+    async def test_move_after_stop_ignores_the_status_from_before_it(self) -> None:
+        for name, target_cm in (("opposite", 70.0), ("last reported height", 80.0)):
+            with self.subTest(name):
+                client = self._client()
+                client._client = SimpleNamespace(
+                    is_connected=True, write_gatt_char=AsyncMock()
+                )
+                self._record_dormant_move_tasks(client)
+                self.addCleanup(client._cancel_status_resync)
+                client._status_callback(None, bytearray.fromhex("d0076400"))
 
-        await client.async_stop()
-        await client.async_move_to_height(70.0)
+                await client.async_stop()
+                await client.async_move_to_height(target_cm)
 
-        client._client.write_gatt_char.assert_awaited_once_with(
-            client_module.MOVE_CHAR_UUID, bytes.fromhex("e803"), response=False
-        )
-        self.assertEqual(
-            (client.data.speed, client.data.moving, client.data.direction),
-            (0.0, False, "stopped"),
-        )
+                client._client.write_gatt_char.assert_awaited_once_with(
+                    client_module.MOVE_CHAR_UUID,
+                    client_module.command_target_height(target_cm),
+                    response=False,
+                )
+                self.assertEqual(
+                    (client.data.speed, client.data.moving, client.data.direction),
+                    (0.5859375, True, "up"),
+                )
 
     async def test_stop_shows_the_desk_moving_until_it_reports_standing_still(
         self,
