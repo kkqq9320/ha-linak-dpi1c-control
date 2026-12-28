@@ -253,7 +253,7 @@ class LinakDpi1cClient:
                         self._move_restart_required = False
                         self._move_restart_handshake_required = False
                         if completion_reason == "arrived":
-                            await self._write_ctrl(command_stop())
+                            await self._write_arrival_stop()
                         return
 
                 if self._move_restart_handshake_required:
@@ -277,7 +277,7 @@ class LinakDpi1cClient:
                         self._move_restart_required = False
                         self._move_restart_handshake_required = False
                         if completion_reason == "arrived":
-                            await self._write_ctrl(command_stop())
+                            await self._write_arrival_stop()
                         return
 
                 if not await self._async_write_setup_target(
@@ -528,7 +528,7 @@ class LinakDpi1cClient:
                 completion_reason = self._move_completion_reason(target_cm)
                 if completion_reason is not None:
                     if completion_reason == "arrived":
-                        await self._write_ctrl(command_stop())
+                        await self._write_arrival_stop()
                     break
 
                 now = monotonic()
@@ -616,6 +616,10 @@ class LinakDpi1cClient:
         if self.data.height_cm is not None:
             self.data.target_height_cm = round(self.data.height_cm, 1)
         self._publish()
+
+    async def _write_arrival_stop(self) -> None:
+        await self._write_ctrl(command_stop())
+        await self._write_move(command_heartbeat())
 
     def _set_stopped(self) -> None:
         self.data.speed = 0.0
@@ -720,9 +724,7 @@ class LinakDpi1cClient:
             return MOVE_RESTART_DELAY
         if self._stopped_at is None:
             return 0.0
-        return max(
-            0.0, self._stopped_at + MOVE_RESTART_DELAY - self.hass.loop.time()
-        )
+        return max(0.0, self._stopped_at + MOVE_RESTART_DELAY - self.hass.loop.time())
 
     async def _async_wait_for_move_restart(
         self, setup_interrupt: asyncio.Event, delay: float
