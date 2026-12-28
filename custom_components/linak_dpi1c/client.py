@@ -128,6 +128,7 @@ class LinakDpi1cClient:
         self._move_setup_interrupt: asyncio.Event | None = None
         self._move_restart_required = False
         self._move_restart_handshake_required = False
+        self._stopped_at: float | None = None
         self._released = False
         self._last_malformed_notification_log: float | None = None
         self._stops_in_progress = 0
@@ -245,7 +246,8 @@ class LinakDpi1cClient:
                 if self._move_setup_is_stale(request_generation, setup_interrupt):
                     return
 
-                if not was_moving and not self._move_restart_required:
+                restart_delay = self._remaining_move_restart_delay()
+                if not was_moving and not restart_delay:
                     completion_reason = self._move_completion_reason(target)
                     if completion_reason is not None:
                         self._move_restart_required = False
@@ -263,8 +265,10 @@ class LinakDpi1cClient:
                     if self._move_setup_is_stale(request_generation, setup_interrupt):
                         return
 
-                if self._move_restart_required:
-                    if await self._async_wait_for_move_restart(setup_interrupt):
+                if restart_delay:
+                    if await self._async_wait_for_move_restart(
+                        setup_interrupt, restart_delay
+                    ):
                         return
                     if self._move_setup_is_stale(request_generation, setup_interrupt):
                         return
@@ -615,8 +619,13 @@ class LinakDpi1cClient:
 
     def _set_stopped(self) -> None:
         self.data.speed = 0.0
-        self.data.moving = False
+        self._set_moving(False)
         self.data.direction = "stopped"
+
+    def _set_moving(self, moving: bool) -> None:
+        if self.data.moving and not moving:
+            self._stopped_at = self.hass.loop.time()
+        self.data.moving = moving
 
     async def _write_physical_stop_target(self) -> None:
         """Write a near-current target to stop physical panel movement."""
@@ -705,11 +714,21 @@ class LinakDpi1cClient:
             self._set_stopped()
             return False
 
+    def _remaining_move_restart_delay(self) -> float:
+        """Return how long the controller still ignores a new target."""
+        if self._move_restart_required:
+            return MOVE_RESTART_DELAY
+        if self._stopped_at is None:
+            return 0.0
+        return max(
+            0.0, self._stopped_at + MOVE_RESTART_DELAY - self.hass.loop.time()
+        )
+
     async def _async_wait_for_move_restart(
-        self, setup_interrupt: asyncio.Event
+        self, setup_interrupt: asyncio.Event, delay: float
     ) -> bool:
         """Wait for the controller restart delay or an interrupt."""
-        delay_task = asyncio.create_task(asyncio.sleep(MOVE_RESTART_DELAY))
+        delay_task = asyncio.create_task(asyncio.sleep(delay))
         interrupt_task = asyncio.create_task(setup_interrupt.wait())
         tasks = (delay_task, interrupt_task)
         try:
@@ -853,7 +872,7 @@ class LinakDpi1cClient:
         self.data.height_cm = status.height_cm
         self.data.raw_height = status.raw_height
         self.data.speed = status.speed
-        self.data.moving = status.moving
+        self._set_moving(status.moving)
         self.data.direction = status.direction
         if (
             self._is_move_task_active()
