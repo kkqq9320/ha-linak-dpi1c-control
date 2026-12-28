@@ -265,6 +265,15 @@ def decode_config_notification(payload: bytes | bytearray) -> ConfigNotification
         return ConfigNotification()
 
     msg_type = data[1]
+    # A name can be as long as another reply. Only a name is all printable.
+    is_name_length = len(data) > 2 and msg_type == len(data) - 2
+    if (
+        is_name_length
+        and msg_type <= MAX_DESK_NAME_LENGTH
+        and _is_printable_ascii(data[2:])
+    ):
+        return ConfigNotification(name=data[2:].decode("ascii"))
+
     if msg_type == 0x04 and len(data) == 6 and data[2] == 0x01 and data[5] == 0x8F:
         mode = data[3]
         timeout = data[4]
@@ -304,13 +313,8 @@ def decode_config_notification(payload: bytes | bytearray) -> ConfigNotification
             )
         return ConfigNotification(one_touch_enabled=data[2] == 0x18)
 
-    if len(data) > 2 and msg_type == len(data) - 2:
-        encoded_name = data[2:]
-        if len(encoded_name) > MAX_DESK_NAME_LENGTH or not _is_printable_ascii(
-            encoded_name
-        ):
-            raise ValueError("Configuration notification has an invalid desk name")
-        return ConfigNotification(name=encoded_name.decode("ascii"))
+    if is_name_length:
+        raise ValueError("Configuration notification has an invalid desk name")
 
     return ConfigNotification()
 
