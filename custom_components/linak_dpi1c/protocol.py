@@ -18,9 +18,12 @@ MAX_DESK_NAME_LENGTH = 12
 HEIGHT_SCALE = 100
 MIN_HEIGHT_RAW = 0
 MAX_HEIGHT_RAW = int(round(HEIGHT_TRAVEL_CM * HEIGHT_SCALE))
+# The desk reports heights slightly past its travel when it rests on an end stop.
+END_STOP_MARGIN_RAW = 100
+# Speed uses the upper 12 bits of its field. The lower four are status flags.
+SPEED_SCALE_MM_S = 0.09765625
 ARRIVAL_TOLERANCE_CM = 0.5
 PHYSICAL_STOP_OFFSET_CM = 0.5
-STOPPED_SPEED_THRESHOLD = 0.1
 
 LINAK_DPI1C_SERVICE_UUID = "99fa0001-338a-1024-8a49-009c0215f78a"
 LINAK_LOCAL_NAMES = ("DESKER",)
@@ -113,8 +116,7 @@ def has_arrived_at_target(
     current_height_cm: float, target_height_cm: float, speed: float | None
 ) -> bool:
     return (
-        abs((speed or 0.0)) < STOPPED_SPEED_THRESHOLD
-        and abs(target_height_cm - current_height_cm) < ARRIVAL_TOLERANCE_CM
+        not speed and abs(target_height_cm - current_height_cm) < ARRIVAL_TOLERANCE_CM
     )
 
 
@@ -122,13 +124,12 @@ def is_opposing_physical_motion(
     current_height_cm: float, target_height_cm: float, speed: float | None
 ) -> bool:
     """Return true if physical motion is opposite to the active HA target."""
-    speed_value = speed or 0.0
-    if abs(speed_value) < STOPPED_SPEED_THRESHOLD:
+    if not speed:
         return False
     remaining = target_height_cm - current_height_cm
     if abs(remaining) < ARRIVAL_TOLERANCE_CM:
         return False
-    return (remaining > 0 and speed_value < 0) or (remaining < 0 and speed_value > 0)
+    return (remaining > 0 and speed < 0) or (remaining < 0 and speed > 0)
 
 
 def physical_stop_target_height(
@@ -238,11 +239,10 @@ def decode_status_notification(
     """Decode a 0021 notification into height and speed."""
     if len(payload) < 4:
         raise ValueError("Status notification must be at least 4 bytes")
-    raw_height = int.from_bytes(payload[0:2], "little")
-    if raw_height > MAX_HEIGHT_RAW:
-        raise ValueError("Status notification height is outside desk travel")
-    raw_speed = int.from_bytes(payload[2:4], "little", signed=True)
-    speed = raw_speed / 100.0
+    raw_height = _decode_raw_height(payload[0:2])
+    speed = (
+        int.from_bytes(payload[2:4], "little", signed=True) >> 4
+    ) * SPEED_SCALE_MM_S
     if speed > 0:
         direction = "up"
     elif speed < 0:
@@ -280,10 +280,8 @@ def decode_config_notification(payload: bytes | bytearray) -> ConfigNotification
 
     if msg_type == 0x05 and len(data) >= 7:
         preset_slot = data[2]
-        preset_raw = int.from_bytes(data[5:7], "little")
         _validate_slot(preset_slot)
-        if preset_raw > MAX_HEIGHT_RAW:
-            raise ValueError("Configuration notification preset is outside desk travel")
+        preset_raw = _decode_raw_height(data[5:7])
         return ConfigNotification(preset_slot=preset_slot, preset_raw=preset_raw)
 
     if msg_type == 0x03 and data[3:5] == b"\x01\x00":
@@ -315,6 +313,17 @@ def decode_config_notification(payload: bytes | bytearray) -> ConfigNotification
         return ConfigNotification(name=encoded_name.decode("ascii"))
 
     return ConfigNotification()
+
+
+def _decode_raw_height(data: bytes | bytearray) -> int:
+    raw_height = int.from_bytes(data, "little", signed=True)
+    if not (
+        MIN_HEIGHT_RAW - END_STOP_MARGIN_RAW
+        <= raw_height
+        <= MAX_HEIGHT_RAW + END_STOP_MARGIN_RAW
+    ):
+        raise ValueError("Reported height is outside desk travel")
+    return raw_height
 
 
 def _validate_slot(slot: int) -> None:
