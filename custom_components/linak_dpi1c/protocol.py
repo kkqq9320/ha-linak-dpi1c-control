@@ -19,7 +19,8 @@ HEIGHT_SCALE = 100
 MIN_HEIGHT_RAW = 0
 MAX_HEIGHT_RAW = int(round(HEIGHT_TRAVEL_CM * HEIGHT_SCALE))
 # The desk reports heights slightly past its travel when it rests on an end stop.
-END_STOP_MARGIN_RAW = 100
+# Keep this below ARRIVAL_TOLERANCE_CM, so that such a rest counts as an arrival.
+END_STOP_MARGIN_RAW = 40
 # Speed uses the upper 12 bits of its field. The lower four are status flags.
 SPEED_SCALE_MM_S = 0.09765625
 ARRIVAL_TOLERANCE_CM = 0.5

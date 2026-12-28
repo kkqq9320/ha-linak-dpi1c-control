@@ -120,6 +120,7 @@ def _install_home_assistant_stubs() -> None:
 _install_home_assistant_stubs()
 client_module = importlib.import_module("custom_components.linak_dpi1c.client")
 integration_module = importlib.import_module("custom_components.linak_dpi1c")
+protocol_module = importlib.import_module("custom_components.linak_dpi1c.protocol")
 coordinator_module = importlib.import_module(
     "custom_components.linak_dpi1c.coordinator"
 )
@@ -630,7 +631,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             move_payloads,
         )
 
-    @patch.object(client_module, "MOVE_RESTART_DELAY", 0.0)
+    @patch.object(client_module, "MOVE_SETTLE_DELAY", 0.0)
     async def test_move_to_preset_waits_for_overwrite_of_same_slot(self) -> None:
         client = self._client()
         client._status_callback(None, bytearray.fromhex("94110000"))
@@ -978,8 +979,8 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((client.data.speed, client.data.direction), (0.5859375, "up"))
         self.assertTrue(client.data.moving)
 
-    @patch.object(client_module, "MOVE_RESTART_DELAY", 0.05)
-    async def test_move_right_after_arrival_waits_for_the_restart_delay(self) -> None:
+    @patch.object(client_module, "MOVE_SETTLE_DELAY", 0.05)
+    async def test_move_right_after_arrival_waits_for_the_settle_delay(self) -> None:
         client = self._client()
         loop = asyncio.get_running_loop()
         write_times = []
@@ -1000,6 +1001,21 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(write_times), 1)
         self.assertGreaterEqual(write_times[0] - stopped_at, 0.045)
+        self.assertLess(write_times[0] - stopped_at, client_module.MOVE_RESTART_DELAY)
+
+    @patch.object(client_module, "MOVE_SETTLE_DELAY", 0.0)
+    async def test_move_after_a_stop_command_waits_for_the_restart_delay(self) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(is_connected=True, write_gatt_char=AsyncMock())
+        self._record_dormant_move_tasks(client)
+        client._status_callback(None, bytearray.fromhex("d0076400"))
+        with patch.object(client_module, "MOVE_RESTART_DELAY", 0.05):
+            await client.async_stop()
+            stopped_at = asyncio.get_running_loop().time()
+            # The desk has not reported standing still yet.
+            await client.async_move_to_height(90.0)
+
+        self.assertGreaterEqual(asyncio.get_running_loop().time() - stopped_at, 0.045)
 
     @patch.object(client_module, "MOVE_RESTART_DELAY", 0.05)
     async def test_opposite_move_while_coasting_after_stop_is_not_dropped(
@@ -1074,9 +1090,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         client._write_move.side_effect = desk_starts_on_first_write
         with (
-            patch.object(
-                client_module, "monotonic", side_effect=[0.0, 0.0, 0.5, 4.0]
-            ),
+            patch.object(client_module, "monotonic", side_effect=[0.0, 0.0, 0.5, 4.0]),
             patch.object(client_module.asyncio, "sleep", new=AsyncMock()),
             self.assertLogs(client_module._LOGGER, level="WARNING") as logs,
         ):
@@ -1093,7 +1107,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client.data.moving)
         self.assertEqual(client.data.target_height_cm, 81.0)
 
-    @patch.object(client_module, "MOVE_RESTART_DELAY", 0.0)
+    @patch.object(client_module, "MOVE_SETTLE_DELAY", 0.0)
     async def test_failed_abort_preserves_motion_and_blocks_opposing_move(self) -> None:
         client = self._client_with_status_read(AsyncMock())
         client._client.write_gatt_char = AsyncMock()
@@ -1158,9 +1172,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         client._write_move.side_effect = height_becomes_known_on_first_write
         with (
-            patch.object(
-                client_module, "monotonic", side_effect=[0.0, 0.0, 4.0, 10.0]
-            ),
+            patch.object(client_module, "monotonic", side_effect=[0.0, 0.0, 4.0, 10.0]),
             patch.object(client_module.asyncio, "sleep", new=AsyncMock()),
             self.assertLogs(client_module._LOGGER, level="WARNING") as logs,
         ):
@@ -1228,14 +1240,21 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_move_to_the_lowest_height_arrives_below_the_end_stop(self) -> None:
         client = self._client()
         client._client = SimpleNamespace(is_connected=True)
-        client._status_callback(None, bytearray.fromhex("2c0190ff"))
-        client._status_callback(None, bytearray.fromhex("feff0000"))
+        for lowest_raw in (-2, -protocol_module.END_STOP_MARGIN_RAW):
+            with self.subTest(lowest_raw=lowest_raw):
+                client._write_move.reset_mock()
+                lowest = lowest_raw.to_bytes(2, "little", signed=True)
+                client._status_callback(None, bytearray.fromhex("2c0190ff"))
+                client._status_callback(None, bytearray(lowest + bytes(2)))
 
-        await client._async_move_loop(60.0)
+                await client._async_move_loop(60.0)
 
-        client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
-        self.assertAlmostEqual(client.data.height_cm, 59.98)
-        self.assertFalse(client.data.moving)
+                # An arrival writes no target. A timeout would.
+                client._write_move.assert_awaited_once_with(
+                    client_module.command_heartbeat()
+                )
+                self.assertAlmostEqual(client.data.height_cm, 60 + lowest_raw / 100)
+                self.assertFalse(client.data.moving)
 
     async def test_movement_write_failure_is_consumed_and_updates_state(self) -> None:
         client = self._client()
@@ -1281,7 +1300,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.data.target_height_cm, 100.0)
         await client._async_cancel_move_task()
 
-    @patch.object(client_module, "MOVE_RESTART_DELAY", 0.0)
+    @patch.object(client_module, "MOVE_SETTLE_DELAY", 0.0)
     async def test_current_height_reply_does_not_replace_active_move_target(
         self,
     ) -> None:
@@ -1915,7 +1934,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         client._config_callback(None, bytearray.fromhex("0103020100"))
         self.assertIsNone(client.data.preset_heights[2])
 
-    @patch.object(client_module, "MOVE_RESTART_DELAY", 0.0)
+    @patch.object(client_module, "MOVE_SETTLE_DELAY", 0.0)
     async def test_low_calibration_reply_is_not_a_cleared_preset(self) -> None:
         client = self._client()
         del client._write_move
