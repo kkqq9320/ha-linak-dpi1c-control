@@ -516,6 +516,27 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.data.target_height_cm, 72.8)
         self.assertEqual(client.data.measured_height_cm, 72.8)
 
+    async def test_apply_measured_height_reads_the_calibration_back(self) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(is_connected=True, write_gatt_char=AsyncMock())
+        client._status_callback(None, bytearray.fromhex("d0070000"))
+        await client.async_set_measured_height(85.0)
+
+        await client.async_apply_measured_height()
+
+        self.assertEqual(
+            [call.args[1] for call in client._client.write_gatt_char.await_args_list],
+            [
+                client_module.command_set_current_height(65.0),
+                client_module.command_current_height_read(),
+            ],
+        )
+
+        # The desk kept its old calibration.
+        client._config_callback(None, bytearray.fromhex("0103017017"))
+
+        self.assertEqual((client.data.height_base_cm, client.data.height_cm), (60, 80))
+
     async def test_target_waits_for_calibration_base_update(self) -> None:
         client = self._client()
         self._record_dormant_move_tasks(client)
@@ -594,7 +615,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             payload
             for characteristic, payload in writes
             if characteristic == client_module.CONFIG_CHAR_UUID
-            and payload != client_module.command_set_current_height(65.0)
+            and payload.startswith(bytes.fromhex("7f9980"))
         )
         raw_sent = int.from_bytes(save_payload[-2:], "little")
         self.assertEqual(raw_sent, client.data.preset_raw_heights[0])
@@ -957,6 +978,41 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             (client.data.speed, client.data.moving, client.data.direction),
             (0.0, False, "stopped"),
         )
+
+    async def test_stop_shows_the_desk_moving_until_it_reports_standing_still(
+        self,
+    ) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(is_connected=True, write_gatt_char=AsyncMock())
+        self.addCleanup(client._cancel_status_resync)
+        client._status_callback(None, bytearray.fromhex("d0076400"))
+        shown = []
+        client._publish = lambda: shown.append(client.data.moving)
+
+        await client.async_stop()
+        client._status_callback(None, bytearray.fromhex("da076400"))
+        client._status_callback(None, bytearray.fromhex("e4070000"))
+
+        self.assertEqual(shown, [True, False])
+
+    @patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01)
+    async def test_stop_reads_the_status_when_the_desk_reports_nothing_more(
+        self,
+    ) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(
+            is_connected=True,
+            write_gatt_char=AsyncMock(),
+            read_gatt_char=AsyncMock(return_value=bytearray.fromhex("e4070000")),
+        )
+        self.addCleanup(client._cancel_status_resync)
+        client._status_callback(None, bytearray.fromhex("d0076400"))
+
+        await client.async_stop()
+        await asyncio.sleep(0.05)
+
+        client._client.read_gatt_char.assert_awaited_once()
+        self.assertEqual((client.data.moving, client.data.height_cm), (False, 80.2))
 
     @patch.object(client_module, "MOVE_RESTART_DELAY", 0.0)
     async def test_panel_motion_after_stop_cancels_an_opposing_move(self) -> None:

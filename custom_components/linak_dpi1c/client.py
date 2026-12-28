@@ -140,6 +140,7 @@ class LinakDpi1cClient:
         self._status_resync_handle: asyncio.TimerHandle | None = None
         self._status_resync_task: asyncio.Task[None] | None = None
         self._status_notification_count = 0
+        self._speed_predates_stop = False
         self._refresh_read_limit: asyncio.Timeout | None = None
 
     @property
@@ -269,6 +270,10 @@ class LinakDpi1cClient:
                     if self._move_setup_is_stale(request_generation, setup_interrupt):
                         return
 
+                if self._speed_predates_stop:
+                    # The old speed would pass for panel motion and drop this move.
+                    self._set_stopped()
+
                 completion_reason = self._move_completion_reason(target)
                 if completion_reason is not None:
                     self._move_restart_required = False
@@ -319,8 +324,10 @@ class LinakDpi1cClient:
                     await self._write_physical_stop_target()
                 await asyncio.sleep(0.1)
                 await self._write_move(command_heartbeat())
-                self._set_stopped()
-                self._publish()
+                if self.data.moving:
+                    # The desk still coasts and reports when it stands still.
+                    self._next_move_at = self.hass.loop.time() + MOVE_RESTART_DELAY
+                    self._speed_predates_stop = True
         finally:
             self._stops_in_progress -= 1
             self._reschedule_status_resync()
@@ -392,6 +399,7 @@ class LinakDpi1cClient:
             )
             self.data.target_height_cm = round(self.data.height_cm, 1)
             self._publish()
+            await self._write_config_if_connected(command_current_height_read())
 
     async def async_set_keylock(
         self, enabled: bool, mode: int | None = None, timeout: int | None = None
@@ -877,6 +885,7 @@ class LinakDpi1cClient:
         self.data.height_cm = status.height_cm
         self.data.raw_height = status.raw_height
         self.data.speed = status.speed
+        self._speed_predates_stop = False
         self._set_moving(status.moving, MOVE_SETTLE_DELAY)
         self.data.direction = status.direction
         if (
