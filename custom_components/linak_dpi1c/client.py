@@ -67,7 +67,10 @@ ADDITIONAL_DISCOVERY_TIMEOUT = 15.0
 # Desk Connect repeats target writes about every 50 ms; longer gaps can make motion stutter.
 MOVE_COMMAND_INTERVAL = 0.05
 MOVE_MAX_DURATION = 45.0
+# After a stop command the desk coasts for about 0.5 s before it stands still.
 MOVE_RESTART_DELAY = 2.0
+# The desk ignores a new target for about 0.4 s after it reports standing still.
+MOVE_SETTLE_DELAY = 0.7
 # A Bluetooth proxy can hold queued writes for several seconds before the desk starts.
 MOVE_START_TIMEOUT = 10.0
 MOVE_STALL_TIMEOUT = 3.0
@@ -128,7 +131,7 @@ class LinakDpi1cClient:
         self._move_setup_interrupt: asyncio.Event | None = None
         self._move_restart_required = False
         self._move_restart_handshake_required = False
-        self._stopped_at: float | None = None
+        self._next_move_at = 0.0
         self._released = False
         self._last_malformed_notification_log: float | None = None
         self._stops_in_progress = 0
@@ -623,12 +626,12 @@ class LinakDpi1cClient:
 
     def _set_stopped(self) -> None:
         self.data.speed = 0.0
-        self._set_moving(False)
+        self._set_moving(False, MOVE_RESTART_DELAY)
         self.data.direction = "stopped"
 
-    def _set_moving(self, moving: bool) -> None:
+    def _set_moving(self, moving: bool, next_move_delay: float) -> None:
         if self.data.moving and not moving:
-            self._stopped_at = self.hass.loop.time()
+            self._next_move_at = self.hass.loop.time() + next_move_delay
         self.data.moving = moving
 
     async def _write_physical_stop_target(self) -> None:
@@ -722,9 +725,7 @@ class LinakDpi1cClient:
         """Return how long the controller still ignores a new target."""
         if self._move_restart_required:
             return MOVE_RESTART_DELAY
-        if self._stopped_at is None:
-            return 0.0
-        return max(0.0, self._stopped_at + MOVE_RESTART_DELAY - self.hass.loop.time())
+        return max(0.0, self._next_move_at - self.hass.loop.time())
 
     async def _async_wait_for_move_restart(
         self, setup_interrupt: asyncio.Event, delay: float
@@ -874,7 +875,7 @@ class LinakDpi1cClient:
         self.data.height_cm = status.height_cm
         self.data.raw_height = status.raw_height
         self.data.speed = status.speed
-        self._set_moving(status.moving)
+        self._set_moving(status.moving, MOVE_SETTLE_DELAY)
         self.data.direction = status.direction
         if (
             self._is_move_task_active()
