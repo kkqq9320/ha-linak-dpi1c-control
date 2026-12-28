@@ -975,7 +975,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await move_task
 
         self.assertFalse(client._is_move_task_active())
-        self.assertEqual((client.data.speed, client.data.direction), (1.0, "up"))
+        self.assertEqual((client.data.speed, client.data.direction), (0.5859375, "up"))
         self.assertTrue(client.data.moving)
 
     @patch.object(client_module, "MOVE_RESTART_DELAY", 0.05)
@@ -1113,7 +1113,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("LINAK DPI1C movement failed: stop failed", logs.output[0])
         self.assertEqual(
             (client.data.speed, client.data.moving, client.data.direction),
-            (1.0, True, "up"),
+            (0.5859375, True, "up"),
         )
         self.assertEqual(client.data.target_height_cm, 100.0)
         self.assertIsNotNone(client._status_resync_handle)
@@ -1213,7 +1213,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_arrival_clears_motion(self) -> None:
         client = self._client()
-        client.data.speed = 0.05
+        client.data.speed = 0.0
         client.data.direction = "up"
 
         await client._async_move_loop(80.0)
@@ -1223,6 +1223,18 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             (client.data.speed, client.data.moving, client.data.direction),
             (0.0, False, "stopped"),
         )
+
+    async def test_move_to_the_lowest_height_arrives_below_the_end_stop(self) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(is_connected=True)
+        client._status_callback(None, bytearray.fromhex("2c0190ff"))
+        client._status_callback(None, bytearray.fromhex("feff0000"))
+
+        await client._async_move_loop(60.0)
+
+        client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
+        self.assertAlmostEqual(client.data.height_cm, 59.98)
+        self.assertFalse(client.data.moving)
 
     async def test_movement_write_failure_is_consumed_and_updates_state(self) -> None:
         client = self._client()

@@ -1,6 +1,7 @@
 import unittest
 
 from custom_components.linak_dpi1c.protocol import (
+    END_STOP_MARGIN_RAW,
     KEYLOCK_MODE_CONNECT_DOUBLE_TAP_TILT,
     KEYLOCK_MODE_DOUBLE_TAP,
     KEYLOCK_MODE_DOUBLE_TAP_SECOND_PRESS,
@@ -47,9 +48,12 @@ class LinakDpi1cProtocolTest(unittest.TestCase):
 
         self.assertAlmostEqual(status.height_cm, 72.33)
         self.assertEqual(status.raw_height, 1233)
-        self.assertAlmostEqual(status.speed, -0.48)
+        self.assertEqual(status.speed, -0.29296875)
         self.assertTrue(status.moving)
         self.assertEqual(status.direction, "down")
+        # Captured mid-move while the height changed by about 60 mm per second.
+        full_speed = decode_status_notification(bytes.fromhex("51026026"))
+        self.assertEqual(full_speed.speed, 59.9609375)
 
         calibrated_status = decode_status_notification(
             bytes.fromhex("00000000"), base_height_cm=80.0
@@ -57,16 +61,36 @@ class LinakDpi1cProtocolTest(unittest.TestCase):
         self.assertAlmostEqual(calibrated_status.height_cm, 80.0)
         self.assertEqual(calibrated_status.raw_height, 0)
 
-    def test_status_notification_rejects_height_outside_desk_travel(self) -> None:
-        maximum_payload = MAX_HEIGHT_RAW.to_bytes(2, "little") + bytes(2)
-        self.assertEqual(
-            decode_status_notification(maximum_payload).raw_height,
-            MAX_HEIGHT_RAW,
-        )
+    def test_status_flags_are_not_read_as_speed(self) -> None:
+        for flags in range(1, 16):
+            with self.subTest(flags=flags):
+                status = decode_status_notification(bytes((0xD1, 0x04, flags, 0x00)))
+                self.assertEqual(
+                    (status.speed, status.moving, status.direction),
+                    (0.0, False, "stopped"),
+                )
 
-        outside_payload = (MAX_HEIGHT_RAW + 1).to_bytes(2, "little") + bytes(2)
-        with self.assertRaises(ValueError):
-            decode_status_notification(outside_payload)
+    def test_status_notification_accepts_a_rest_just_past_the_end_stops(self) -> None:
+        # The desk reports -2 when it rests on the lower end stop.
+        lower = decode_status_notification(bytes.fromhex("feff0000"))
+        self.assertEqual(lower.raw_height, -2)
+        self.assertAlmostEqual(lower.height_cm, 59.98)
+
+        for raw_height in (
+            -END_STOP_MARGIN_RAW,
+            MAX_HEIGHT_RAW + END_STOP_MARGIN_RAW,
+        ):
+            payload = raw_height.to_bytes(2, "little", signed=True) + bytes(2)
+            self.assertEqual(decode_status_notification(payload).raw_height, raw_height)
+
+    def test_status_notification_rejects_height_outside_desk_travel(self) -> None:
+        for raw_height in (
+            -END_STOP_MARGIN_RAW - 1,
+            MAX_HEIGHT_RAW + END_STOP_MARGIN_RAW + 1,
+        ):
+            payload = raw_height.to_bytes(2, "little", signed=True) + bytes(2)
+            with self.subTest(raw_height=raw_height), self.assertRaises(ValueError):
+                decode_status_notification(payload)
 
     def test_preset_commands_are_slot_zero_based(self) -> None:
         self.assertEqual(command_preset_read(2), bytes.fromhex("7f990002"))
@@ -156,7 +180,7 @@ class LinakDpi1cProtocolTest(unittest.TestCase):
         invalid_payloads = (
             bytes((0x01, 0x03, 0x01)) + (25001).to_bytes(2, "little"),
             bytes((0x01, 0x05, 0x00, 0x00, 0x00))
-            + (MAX_HEIGHT_RAW + 1).to_bytes(2, "little"),
+            + (MAX_HEIGHT_RAW + END_STOP_MARGIN_RAW + 1).to_bytes(2, "little"),
             bytes((0x01, 0x05, 0x04, 0x00, 0x00))
             + MAX_HEIGHT_RAW.to_bytes(2, "little"),
             bytes((0x01, 0x04, 0x01, 0x03, 0x06, 0x8F)),
