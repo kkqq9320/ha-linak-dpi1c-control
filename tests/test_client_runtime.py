@@ -1003,6 +1003,44 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(write_times[0] - stopped_at, 0.045)
         self.assertLess(write_times[0] - stopped_at, client_module.MOVE_RESTART_DELAY)
 
+    @patch.object(client_module, "MOVE_SETTLE_DELAY", 0.2)
+    async def test_target_sent_on_the_arrival_report_waits_for_the_settle_delay(
+        self,
+    ) -> None:
+        client = self._client()
+        del client._write_move, client._write_ctrl
+        loop = asyncio.get_running_loop()
+        writes = []
+
+        async def write_gatt_char(characteristic, payload, **_kwargs) -> None:
+            writes.append((loop.time(), characteristic, payload))
+
+        client._client = SimpleNamespace(
+            is_connected=True, write_gatt_char=write_gatt_char
+        )
+        client.hass.async_create_task = asyncio.create_task
+        self.addCleanup(client._cancel_status_resync)
+        self.addAsyncCleanup(client._async_cancel_move_task)
+        client.data.moving = False
+        await client.async_move_to_height(90.0)
+        client._status_callback(None, bytearray.fromhex("d0076006"))
+        await asyncio.sleep(0)
+        client._status_callback(None, bytearray.fromhex("b80b0000"))
+        arrived_at = loop.time()
+        self.assertTrue(client._is_move_task_active())
+        writes.clear()
+
+        await client.async_move_to_height(80.0)
+
+        target = client_module.command_target_height(80.0)
+        started_at = next(at for at, _, payload in writes if payload == target)
+        self.assertGreaterEqual(started_at - arrived_at, 0.195)
+        self.assertLess(started_at - arrived_at, 0.5)
+        self.assertEqual(
+            [payload for _, _, payload in writes][:2],
+            [client_module.command_stop(), client_module.command_heartbeat()],
+        )
+
     @patch.object(client_module, "MOVE_SETTLE_DELAY", 0.0)
     async def test_move_after_a_stop_command_waits_for_the_restart_delay(self) -> None:
         client = self._client()
