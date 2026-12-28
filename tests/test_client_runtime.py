@@ -1968,6 +1968,18 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             (None, None),
         )
 
+    async def test_lock_turned_off_elsewhere_keeps_its_timeout(self) -> None:
+        client = self._client()
+        client._config_callback(None, bytearray.fromhex("01040102068f"))
+        self.assertTrue(client.data.keylock_enabled)
+
+        client._config_callback(None, bytearray.fromhex("010401000a8f"))
+
+        self.assertFalse(client.data.keylock_enabled)
+        self.assertEqual(
+            (client.data.keylock_mode, client.data.keylock_timeout), (0x02, 10)
+        )
+
     async def test_keylock_off_then_on_reuses_mode_and_timeout(self) -> None:
         client = self._client()
         client._write_config = AsyncMock()

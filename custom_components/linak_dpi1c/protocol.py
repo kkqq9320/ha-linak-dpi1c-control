@@ -282,9 +282,8 @@ def decode_config_notification(payload: bytes | bytearray) -> ConfigNotification
         timeout = data[4]
         if mode not in KEYLOCK_MODES:
             raise ValueError("Configuration notification has an invalid keylock mode")
-        if (mode == 0 and timeout != 0) or (
-            mode != 0 and timeout not in KEYLOCK_TIMEOUTS
-        ):
+        # With the lock off the desk still reports the timeout it remembers.
+        if timeout not in KEYLOCK_TIMEOUTS and (mode != 0 or timeout != 0):
             raise ValueError(
                 "Configuration notification has an invalid keylock timeout"
             )
