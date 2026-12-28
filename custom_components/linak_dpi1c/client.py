@@ -241,23 +241,14 @@ class LinakDpi1cClient:
             self._move_setup_interrupt = setup_interrupt
             try:
                 target = self._clamp_target_height(target_height_fn())
-                was_moving = self._is_move_task_active()
-                if was_moving and self.connected:
-                    self._move_restart_required = True
+                if self._is_move_task_active() and self.connected:
                     self._move_restart_handshake_required = True
+                    # The task can outlast the move by one command interval.
+                    if not self._has_arrived():
+                        self._move_restart_required = True
                 await self._async_cancel_move_task()
                 if self._move_setup_is_stale(request_generation, setup_interrupt):
                     return
-
-                restart_delay = self._remaining_move_restart_delay()
-                if not was_moving and not restart_delay:
-                    completion_reason = self._move_completion_reason(target)
-                    if completion_reason is not None:
-                        self._move_restart_required = False
-                        self._move_restart_handshake_required = False
-                        if completion_reason == "arrived":
-                            await self._write_arrival_stop()
-                        return
 
                 if self._move_restart_handshake_required:
                     await self._write_ctrl(command_stop())
@@ -268,20 +259,20 @@ class LinakDpi1cClient:
                     if self._move_setup_is_stale(request_generation, setup_interrupt):
                         return
 
-                if restart_delay:
+                if restart_delay := self._remaining_move_restart_delay():
                     if await self._async_wait_for_move_restart(
                         setup_interrupt, restart_delay
                     ):
                         return
                     if self._move_setup_is_stale(request_generation, setup_interrupt):
                         return
-                    completion_reason = self._move_completion_reason(target)
-                    if completion_reason is not None:
-                        self._move_restart_required = False
-                        self._move_restart_handshake_required = False
-                        if completion_reason == "arrived":
-                            await self._write_arrival_stop()
-                        return
+
+                completion_reason = self._move_completion_reason(target)
+                if completion_reason is not None:
+                    self._move_restart_required = False
+                    if completion_reason == "arrived":
+                        await self._write_arrival_stop()
+                    return
 
                 if not await self._async_write_setup_target(
                     command_target_height(target, self.data.height_base_cm),
@@ -291,7 +282,6 @@ class LinakDpi1cClient:
                     return
 
                 self._move_restart_required = False
-                self._move_restart_handshake_required = False
                 self.data.target_height_cm = round(target, 1)
                 self._publish()
                 self._move_task = self.hass.async_create_task(
@@ -770,6 +760,15 @@ class LinakDpi1cClient:
         if self._move_task and not self._move_task.done():
             self._move_task.cancel()
         self._move_task = None
+
+    def _has_arrived(self) -> bool:
+        """Return whether the desk stands still at the target of the last move."""
+        height, target = self.data.height_cm, self.data.target_height_cm
+        return (
+            height is not None
+            and target is not None
+            and has_arrived_at_target(height, target, self.data.speed)
+        )
 
     def _is_move_task_active(self) -> bool:
         return bool(self._move_task and not self._move_task.done())
