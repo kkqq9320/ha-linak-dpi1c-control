@@ -5,7 +5,9 @@ from custom_components.linak_dpi1c.protocol import (
     KEYLOCK_MODE_CONNECT_DOUBLE_TAP_TILT,
     KEYLOCK_MODE_DOUBLE_TAP,
     KEYLOCK_MODE_DOUBLE_TAP_SECOND_PRESS,
+    MAX_DESK_NAME_LENGTH,
     MAX_HEIGHT_RAW,
+    ConfigNotification,
     cm_to_raw,
     command_delete_preset,
     command_heartbeat,
@@ -192,6 +194,15 @@ class LinakDpi1cProtocolTest(unittest.TestCase):
         for payload in invalid_payloads:
             with self.subTest(payload=payload), self.assertRaises(ValueError):
                 decode_config_notification(payload)
+
+    def test_name_reply_of_any_length_is_a_name(self) -> None:
+        for length in range(1, MAX_DESK_NAME_LENGTH + 1):
+            name = "Standing Desk"[:length]
+            with self.subTest(name=name):
+                notification = decode_config_notification(
+                    bytes((0x01, length)) + name.encode("ascii")
+                )
+                self.assertEqual(notification, ConfigNotification(name=name))
 
     def test_motion_guard_detects_physical_override_direction(self) -> None:
         self.assertTrue(
