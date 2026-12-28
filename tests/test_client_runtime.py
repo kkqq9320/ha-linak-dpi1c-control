@@ -630,6 +630,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             move_payloads,
         )
 
+    @patch.object(client_module, "MOVE_RESTART_DELAY", 0.0)
     async def test_move_to_preset_waits_for_overwrite_of_same_slot(self) -> None:
         client = self._client()
         client._status_callback(None, bytearray.fromhex("94110000"))
@@ -935,6 +936,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             written_payloads,
         )
 
+    @patch.object(client_module, "MOVE_RESTART_DELAY", 0.0)
     async def test_stop_clears_speed_before_a_move_in_the_opposite_direction(
         self,
     ) -> None:
@@ -955,6 +957,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             (0.0, False, "stopped"),
         )
 
+    @patch.object(client_module, "MOVE_RESTART_DELAY", 0.0)
     async def test_panel_motion_after_stop_cancels_an_opposing_move(self) -> None:
         client = self._client()
         client._client = SimpleNamespace(is_connected=True, write_gatt_char=AsyncMock())
@@ -974,6 +977,50 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client._is_move_task_active())
         self.assertEqual((client.data.speed, client.data.direction), (1.0, "up"))
         self.assertTrue(client.data.moving)
+
+    @patch.object(client_module, "MOVE_RESTART_DELAY", 0.05)
+    async def test_move_right_after_arrival_waits_for_the_restart_delay(self) -> None:
+        client = self._client()
+        loop = asyncio.get_running_loop()
+        write_times = []
+
+        async def write_gatt_char(*_args, **_kwargs) -> None:
+            write_times.append(loop.time())
+
+        client._client = SimpleNamespace(
+            is_connected=True, write_gatt_char=write_gatt_char
+        )
+        self._record_dormant_move_tasks(client)
+        client._status_callback(None, bytearray.fromhex("d0076400"))
+        self.addCleanup(client._cancel_status_resync)
+        client._status_callback(None, bytearray.fromhex("d0070000"))
+        stopped_at = loop.time()
+
+        await client.async_move_to_height(90.0)
+
+        self.assertEqual(len(write_times), 1)
+        self.assertGreaterEqual(write_times[0] - stopped_at, 0.045)
+
+    @patch.object(client_module, "MOVE_RESTART_DELAY", 0.05)
+    async def test_opposite_move_while_coasting_after_stop_is_not_dropped(
+        self,
+    ) -> None:
+        client = self._client()
+        client._client = SimpleNamespace(is_connected=True, write_gatt_char=AsyncMock())
+        self._record_dormant_move_tasks(client)
+        self.addCleanup(client._cancel_status_resync)
+        client._status_callback(None, bytearray.fromhex("d0076400"))
+        await client.async_stop()
+        client._status_callback(None, bytearray.fromhex("da076400"))
+
+        move = asyncio.create_task(client.async_move_to_height(70.0))
+        await asyncio.sleep(0)
+        client._status_callback(None, bytearray.fromhex("e4070000"))
+        await move
+
+        client._client.write_gatt_char.assert_awaited_once_with(
+            client_module.MOVE_CHAR_UUID, bytes.fromhex("e803"), response=False
+        )
 
     async def test_move_waits_past_stall_timeout_for_desk_to_start(self) -> None:
         client = self._client()
@@ -1046,6 +1093,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client.data.moving)
         self.assertEqual(client.data.target_height_cm, 81.0)
 
+    @patch.object(client_module, "MOVE_RESTART_DELAY", 0.0)
     async def test_failed_abort_preserves_motion_and_blocks_opposing_move(self) -> None:
         client = self._client_with_status_read(AsyncMock())
         client._client.write_gatt_char = AsyncMock()
@@ -1078,6 +1126,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             client_module.MOVE_CHAR_UUID, bytes.fromhex("e803"), response=False
         )
 
+    @patch.object(client_module, "MOVE_RESTART_DELAY", 0.0)
     async def test_abort_clears_speed_before_a_move_in_the_opposite_direction(
         self,
     ) -> None:
@@ -1219,6 +1268,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.data.target_height_cm, 100.0)
         await client._async_cancel_move_task()
 
+    @patch.object(client_module, "MOVE_RESTART_DELAY", 0.0)
     async def test_current_height_reply_does_not_replace_active_move_target(
         self,
     ) -> None:
@@ -1852,6 +1902,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         client._config_callback(None, bytearray.fromhex("0103020100"))
         self.assertIsNone(client.data.preset_heights[2])
 
+    @patch.object(client_module, "MOVE_RESTART_DELAY", 0.0)
     async def test_low_calibration_reply_is_not_a_cleared_preset(self) -> None:
         client = self._client()
         del client._write_move
