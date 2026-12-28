@@ -33,6 +33,7 @@ from .protocol import (
     CURRENT_HEIGHT_MAX_CM,
     CURRENT_HEIGHT_MIN_CM,
     HEIGHT_SCALE,
+    KEYLOCK_MODES,
     MOVE_CHAR_UUID,
     STATUS_CHAR_UUID,
     cm_to_raw,
@@ -106,6 +107,7 @@ class LinakDpi1cData:
     keylock_mode: int = 0x01
     keylock_timeout: int = 0x0A
     one_touch_enabled: bool | None = None
+    settings: int = 0
     connected: bool = False
 
 
@@ -407,7 +409,7 @@ class LinakDpi1cClient:
         await self._write_config_if_connected(command_keylock_read())
 
     async def async_set_one_touch(self, enabled: bool) -> None:
-        await self._write_config(command_set_one_touch(enabled))
+        await self._write_config(command_set_one_touch(enabled, self.data.settings))
         self.data.one_touch_enabled = enabled
         self._publish()
         await self._write_config_if_connected(command_one_touch_read())
@@ -838,14 +840,15 @@ class LinakDpi1cClient:
             self._set_preset(notification.preset_slot, notification.preset_raw)
         if notification.keylock_enabled is not None:
             self.data.keylock_enabled = notification.keylock_enabled
-        if notification.keylock_mode is not None and notification.keylock_mode != 0:
+        if notification.keylock_mode in KEYLOCK_MODES[1:]:
             self.data.keylock_mode = notification.keylock_mode
         if (
             notification.keylock_timeout is not None
             and notification.keylock_timeout != 0
         ):
             self.data.keylock_timeout = notification.keylock_timeout
-        if notification.one_touch_enabled is not None:
+        if notification.settings is not None:
+            self.data.settings = notification.settings
             self.data.one_touch_enabled = notification.one_touch_enabled
         self._publish()
 

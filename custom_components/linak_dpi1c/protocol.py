@@ -36,6 +36,8 @@ MOVE_CHAR_UUID = "99fa0031-338a-1024-8a49-009c0215f78a"
 KEYLOCK_MODE_DOUBLE_TAP_SECOND_PRESS = 0x01
 KEYLOCK_MODE_DOUBLE_TAP = 0x02
 KEYLOCK_MODE_CONNECT_DOUBLE_TAP_TILT = 0x04
+# The desk can report that its panel is locked for good. The app never sets this.
+KEYLOCK_MODE_UNIT_LOCKED = 0x03
 KEYLOCK_TIMEOUTS = (3, 6, 10)
 KEYLOCK_MODES = (
     0,
@@ -43,6 +45,9 @@ KEYLOCK_MODES = (
     KEYLOCK_MODE_DOUBLE_TAP,
     KEYLOCK_MODE_CONNECT_DOUBLE_TAP_TILT,
 )
+
+# The settings byte also holds the display unit (0x04 inch, 0x80 mm) and a timer flag.
+SETTINGS_ONE_TOUCH = 0x18
 
 
 @dataclass(frozen=True)
@@ -66,7 +71,13 @@ class ConfigNotification:
     current_height_cm: float | None = None
     keylock_mode: int | None = None
     keylock_timeout: int | None = None
-    one_touch_enabled: bool | None = None
+    settings: int | None = None
+
+    @property
+    def one_touch_enabled(self) -> bool | None:
+        if self.settings is None:
+            return None
+        return self.settings & SETTINGS_ONE_TOUCH == SETTINGS_ONE_TOUCH
 
     @property
     def keylock_enabled(self) -> bool | None:
@@ -232,8 +243,9 @@ def command_one_touch_read() -> bytes:
     return bytes.fromhex("7f8800")
 
 
-def command_set_one_touch(enabled: bool) -> bytes:
-    value = 0x18 if enabled else 0x00
+def command_set_one_touch(enabled: bool, settings: int = 0) -> bytes:
+    """Return a command that changes one-touch drive and keeps the other settings."""
+    value = settings & ~SETTINGS_ONE_TOUCH | (SETTINGS_ONE_TOUCH if enabled else 0)
     return bytes((0x7F, 0x88, 0x80, value, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06))
 
 
@@ -281,10 +293,12 @@ def decode_config_notification(payload: bytes | bytearray) -> ConfigNotification
     if msg_type == 0x04 and len(data) == 6 and data[2] == 0x01 and data[5] == 0x8F:
         mode = data[3]
         timeout = data[4]
-        if mode not in KEYLOCK_MODES:
+        if mode not in KEYLOCK_MODES and mode != KEYLOCK_MODE_UNIT_LOCKED:
             raise ValueError("Configuration notification has an invalid keylock mode")
         # With the lock off the desk still reports the timeout it remembers.
-        if timeout not in KEYLOCK_TIMEOUTS and (mode != 0 or timeout != 0):
+        if timeout not in KEYLOCK_TIMEOUTS and (
+            mode not in (0, KEYLOCK_MODE_UNIT_LOCKED) or timeout != 0
+        ):
             raise ValueError(
                 "Configuration notification has an invalid keylock timeout"
             )
@@ -309,12 +323,10 @@ def decode_config_notification(payload: bytes | bytearray) -> ConfigNotification
             )
         return ConfigNotification(current_height_cm=current_height_cm)
 
-    if msg_type == 0x0B and len(data) >= 4:
-        if data[2] not in (0x00, 0x18):
-            raise ValueError(
-                "Configuration notification has an invalid one-touch value"
-            )
-        return ConfigNotification(one_touch_enabled=data[2] == 0x18)
+    if msg_type == 0x0B:
+        if not is_name_length:
+            raise ValueError("Configuration notification has invalid desk settings")
+        return ConfigNotification(settings=data[2])
 
     if is_name_length:
         raise ValueError("Configuration notification has an invalid desk name")

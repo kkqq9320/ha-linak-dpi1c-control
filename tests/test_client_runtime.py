@@ -2037,6 +2037,37 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             (client.data.keylock_mode, client.data.keylock_timeout), (0x02, 10)
         )
 
+    async def test_one_touch_keeps_the_other_desk_settings(self) -> None:
+        for other in (0x00, 0x04, 0x80, 0x01):
+            with self.subTest(other=other):
+                client = self._client()
+                client._write_config = AsyncMock()
+                reply = "010b%02x01000000000078563412"
+                client._config_callback(None, bytearray.fromhex(reply % (other | 0x18)))
+                self.assertTrue(client.data.one_touch_enabled)
+
+                await client.async_set_one_touch(False)
+                client._write_config.assert_awaited_once_with(
+                    bytes((0x7F, 0x88, 0x80, other, 1, 2, 3, 4, 5, 6))
+                )
+                client._config_callback(None, bytearray.fromhex(reply % other))
+                self.assertFalse(client.data.one_touch_enabled)
+
+    async def test_locked_panel_shows_as_locked_and_keeps_the_chosen_mode(self) -> None:
+        client = self._client()
+        client._write_config = AsyncMock()
+        client._config_callback(None, bytearray.fromhex("01040102068f"))
+        client._config_callback(None, bytearray.fromhex("01040100068f"))
+        self.assertFalse(client.data.keylock_enabled)
+        client._config_callback(None, bytearray.fromhex("01040103008f"))
+        self.assertTrue(client.data.keylock_enabled)
+
+        await client.async_set_keylock(True)
+
+        client._write_config.assert_awaited_once_with(
+            client_module.command_set_keylock(0x02, 6)
+        )
+
     async def test_keylock_off_then_on_reuses_mode_and_timeout(self) -> None:
         client = self._client()
         client._write_config = AsyncMock()
