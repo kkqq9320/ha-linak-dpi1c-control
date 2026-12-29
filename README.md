@@ -26,38 +26,42 @@ responsible supervision.
 
 ## Compatibility and requirements
 
-- Tested with Home Assistant **2026.7.2**. This is a tested version, not a
-  guaranteed minimum supported version.
+- Last tested with Home Assistant **2026.12.2** on 2026-12-29. There is no
+  confirmed minimum version.
 - A LINAK DPI1C desk panel with Bluetooth enabled.
 - Home Assistant's
   [Bluetooth integration](https://www.home-assistant.io/integrations/bluetooth/).
 - The tested connection path uses a Home Assistant Bluetooth Proxy that
   supports active connections. The proxy must be online, connectable, in
   range, and have a free connection slot.
-- Direct operation through the Home Assistant host's local Bluetooth adapter,
-  without a Bluetooth Proxy, has not been functionally verified for this
-  integration. The integration uses Home Assistant's Bluetooth APIs, but this
-  is not a claim that the unverified path works.
+- Connecting through the Home Assistant host's own Bluetooth adapter, without a
+  Bluetooth Proxy, has not been tested.
 - The desk must be awake and advertising during setup. Another app holding the
   desk's Bluetooth connection can prevent Home Assistant from connecting.
 
 ## Installation
 
-### HACS custom repository
+### Home Assistant Marketplace
 
-[![Open your Home Assistant instance and open this repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=kkqq9320&repository=ha-linak-dpi1c-control&category=integration)
+[![Open this repository in the Marketplace of your Home Assistant instance.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=kkqq9320&repository=ha-linak-dpi1c-control&category=integration)
 
-1. Open HACS.
-2. Open the top-right menu and select **Custom repositories**.
-3. Add `https://github.com/kkqq9320/ha-linak-dpi1c-control` and select
-   **Integration** as the category.
-4. Open **LINAK DPI1C** in HACS and select **Download**.
-5. Restart Home Assistant.
-6. Go to **Settings → Devices & services**, select **Add integration**, and
-   choose **LINAK DPI1C**.
+Home Assistant 2026.11 replaced HACS with the built-in **Marketplace**. This
+repository is not in its catalog, so add it from its link. The Marketplace asks
+you to connect a GitHub account if you have not done so yet.
 
-This project is available as a HACS custom repository. It is not listed in the
-default HACS catalog.
+1. Go to **Settings → Marketplace** and select **Add from link**.
+2. Under **GitHub link**, enter
+   `https://github.com/kkqq9320/ha-linak-dpi1c-control` and select **Add**.
+3. Open **LINAK DPI1C** in the list and select **Install**.
+4. Restart Home Assistant if it asks you to.
+5. Continue with [Pairing and setup](#pairing-and-setup).
+
+New versions appear under **Settings → Updates**. Restart Home Assistant after
+each update.
+
+On Home Assistant 2026.10 or older, open [HACS](https://hacs.xyz/), select
+**Custom repositories** in the top-right menu, and add the same address with the
+category **Integration**. Then select **Download** and restart Home Assistant.
 
 ### Manual installation
 
@@ -97,7 +101,7 @@ below.
 | Movement buttons | **Move up**, **Move down**, and **Move stop** |
 | Preset buttons | Move to **Preset 1–4**; save the current height to preset 1–4; delete preset 1–4 |
 | Configuration buttons | **Apply measured height** and **Disconnect** |
-| Sensors | Current **Height**, **Speed**, **Motor direction**, and stored heights for presets 1–4 |
+| Sensors | Current **Height**, **Speed** (mm/s), **Motor direction**, and stored heights for presets 1–4 |
 | Switches | **Bluetooth connection**, **Key lock**, and **One-touch drive** |
 | Selects | **Keylock mode** and **Keylock timeout** (3, 6, or 10 seconds) |
 | Text | The controller's **Name**, using 1–12 printable ASCII characters |
@@ -105,6 +109,15 @@ below.
 Turning off **Bluetooth connection** or pressing **Disconnect** releases the
 connection for another Bluetooth client. Turn **Bluetooth connection** on to
 resume Home Assistant control.
+
+### Stopping and changing direction
+
+After **Move stop** the desk coasts for about half a second. **Moving** stays on
+until the desk reports that it stands still.
+
+The desk ignores a new target until it has stood still for a moment. A move
+requested right after **Move stop**, or a new target set during a movement,
+therefore starts about two seconds later.
 
 ## Key lock options
 
@@ -114,6 +127,7 @@ authentication or an access-control feature.
 - **Key lock** enables or disables the DPI panel's key lock.
 - **Keylock timeout** selects whether the lock activates 3, 6, or 10 seconds
   after the last physical panel input.
+- Selecting a **Keylock mode** or **Keylock timeout** also turns **Key lock** on.
 - **Double tap** requires a double tap to unlock the DPI, followed by tilting
   the panel to move the desk.
 - **Double tap, second press to drive** unlocks with the double tap and uses
@@ -141,8 +155,7 @@ set or change upper or lower physical movement limits.**
 - Only LINAK DPI1C behavior represented by the entities above is supported.
 - Bluetooth range, radio interference, proxy capabilities, and competing
   connections can affect reliability.
-- Compatibility has been tested with Home Assistant 2026.7.2; older or newer
-  releases are not guaranteed solely by that test.
+- Desks set to show inches or millimeters have not been tested.
 
 ## Reminder automations
 
@@ -230,9 +243,10 @@ those events.
   range.
 - **Cannot connect:** close the LINAK app or other Bluetooth client, move the
   Proxy closer, confirm it supports active connections, and try again.
-- **Entities are unavailable:** turn on **Bluetooth connection**, verify the
-  **Connected** entity and tested Bluetooth Proxy path, then reload the
-  integration.
+- **Entities are unavailable:** turn on **Bluetooth connection** and check that
+  the Bluetooth Proxy is online and in range. After losing the connection, the
+  integration tries again after 10 seconds and then every 5 minutes. Reload the
+  integration to try at once.
 - **Movement does not begin or stops:** clear obstacles, stop issuing commands,
   verify the desk works from its physical panel, and review Home Assistant
   logs. Never bypass the desk's safety behavior.
