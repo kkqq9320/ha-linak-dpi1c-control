@@ -27,8 +27,8 @@ Home Assistant 사용자 지정 통합 구성요소입니다. 패널의 공식 �
 
 ## 호환성과 요구 사항
 
-- Home Assistant **2026.7.2**에서 테스트했습니다. 이는 테스트한 버전이며
-  보장되는 최소 지원 버전이 아닙니다.
+- 2026-12-29에 Home Assistant **2026.12.2**에서 마지막으로 테스트했습니다. 최소
+  지원 버전은 확인하지 않았습니다.
 - Bluetooth가 활성화된 LINAK DPI1C 책상 패널이 필요합니다.
 - Home Assistant의
   [Bluetooth 통합 구성요소](https://www.home-assistant.io/integrations/bluetooth/)가
@@ -36,30 +36,34 @@ Home Assistant 사용자 지정 통합 구성요소입니다. 패널의 공식 �
 - 테스트한 연결 경로는 활성 연결을 지원하는 Home Assistant Bluetooth Proxy를
   사용합니다. Proxy는 온라인 상태이고 연결 가능하며 통신 범위 안에 있어야
   하고, 사용 가능한 연결 슬롯이 있어야 합니다.
-- Bluetooth Proxy 없이 Home Assistant 호스트의 로컬 Bluetooth adapter로 직접
-  연결하는 방식은 이 통합 구성요소에서 동작을 확인하지 않았습니다. 통합
-  구성요소가 Home Assistant Bluetooth API를 사용한다는 사실만으로 미검증
-  경로의 동작을 보장하지 않습니다.
+- Bluetooth Proxy 없이 Home Assistant 호스트의 Bluetooth 어댑터로 직접 연결하는
+  방식은 테스트하지 않았습니다.
 - 설정할 때 책상이 깨어 있고 광고 중이어야 합니다. 다른 앱이 책상의 Bluetooth
   연결을 점유하면 Home Assistant가 연결하지 못할 수 있습니다.
 
 ## 설치
 
-### HACS Custom repository
+### Home Assistant Marketplace
 
-[![Home Assistant 인스턴스에서 HACS 저장소 열기](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=kkqq9320&repository=ha-linak-dpi1c-control&category=integration)
+[![내 Home Assistant의 Marketplace에서 이 저장소 열기](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=kkqq9320&repository=ha-linak-dpi1c-control&category=integration)
 
-1. HACS를 엽니다.
-2. 오른쪽 위 메뉴에서 **Custom repositories**를 선택합니다.
-3. `https://github.com/kkqq9320/ha-linak-dpi1c-control`을 추가하고 category는
-   **Integration**을 선택합니다.
-4. HACS에서 **LINAK DPI1C**를 열고 **Download**를 선택합니다.
-5. Home Assistant를 다시 시작합니다.
-6. **설정 → 기기 및 서비스 → 통합 구성요소 추가**에서 **LINAK DPI1C**를
-   선택합니다.
+Home Assistant 2026.11부터 HACS 대신 기본 제공 **Marketplace**를 사용합니다. 이
+저장소는 Marketplace의 기본 목록에 없으므로 링크로 추가합니다. GitHub 계정을 아직
+연결하지 않았다면 추가할 때 연결하라는 안내가 나옵니다.
 
-이 프로젝트는 HACS Custom repository로 설치할 수 있지만 기본 HACS catalog에는
-등록되어 있지 않습니다.
+1. **설정 → Marketplace**에서 **링크로 추가**(Add from link)를 선택합니다.
+2. **GitHub 링크**에 `https://github.com/kkqq9320/ha-linak-dpi1c-control`을
+   입력하고 추가합니다.
+3. 목록에서 **LINAK DPI1C**를 열고 **설치**를 선택합니다.
+4. 다시 시작하라는 안내가 나오면 Home Assistant를 다시 시작합니다.
+5. [페어링과 설정](#페어링과-설정)으로 이어 갑니다.
+
+새 버전은 **설정 → 업데이트**에 표시됩니다. 업데이트한 뒤에는 매번 Home
+Assistant를 다시 시작합니다.
+
+Home Assistant 2026.10 이하에서는 [HACS](https://hacs.xyz/)를 열고 오른쪽 위
+메뉴의 **Custom repositories**에서 같은 주소를 **Integration** category로
+추가합니다. 그다음 **Download**를 선택하고 Home Assistant를 다시 시작합니다.
 
 ### 수동 설치
 
@@ -80,7 +84,7 @@ Home Assistant 사용자 지정 통합 구성요소입니다. 패널의 공식 �
    범위 안에 둡니다.
 2. Home Assistant에서 **설정 → 기기 및 서비스**로 이동합니다.
 3. 검색된 통합 구성요소에 **LINAK DPI1C**가 표시되면 **설정**을 선택합니다.
-   표시되지 않으면 **통합 구성요소 추가**를 선택하고 **LINAK DPI1C**를 검색해
+   표시되지 않으면 **통합 구성 요소 추가**를 선택하고 **LINAK DPI1C**를 검색해
    엽니다.
 4. 요청되면 Home Assistant에서 사용할 기기 이름과 책상의 Bluetooth 주소를
    입력합니다.
@@ -99,7 +103,7 @@ Home Assistant 사용자 지정 통합 구성요소입니다. 패널의 공식 �
 | Button (Movement) | **위로 이동**, **아래로 이동**, **이동 정지** |
 | Button (Preset) | **프리셋 1–4**로 이동, 현재 높이를 프리셋 1–4에 저장, 프리셋 1–4 삭제 |
 | Button (Configuration) | **측정 높이 적용**과 **연결 해제** |
-| Sensor | 현재 **높이**, **속도**, **모터 방향**, 프리셋 1–4에 저장된 높이 |
+| Sensor | 현재 **높이**, **속도**(mm/s), **모터 방향**, 프리셋 1–4에 저장된 높이 |
 | Switch | **Bluetooth 연결**, **키 잠금**, **원터치 구동** |
 | Select | **키 잠금 방식**과 **키 잠금 시간**(3초, 6초 또는 10초) |
 | Text | 컨트롤러의 **이름**(출력 가능한 ASCII 문자 1–12자) |
@@ -108,14 +112,23 @@ Home Assistant 사용자 지정 통합 구성요소입니다. 패널의 공식 �
 사용할 수 있도록 연결을 해제합니다. Home Assistant 제어를 다시 시작하려면
 **Bluetooth 연결**을 켭니다.
 
+### 정지와 방향 전환
+
+**이동 정지**를 누르면 책상이 약 0.5초 동안 더 움직이다가 멈춥니다. **이동 중**은
+책상이 완전히 멈췄다고 알릴 때까지 켜져 있습니다.
+
+책상은 완전히 멈추고 잠시 지나기 전에는 새 목표를 받지 않습니다. 그래서 **이동
+정지** 직후에 요청한 이동이나 움직이는 도중에 바꾼 목표는 약 2초 뒤에 시작됩니다.
+
 ## Key lock 옵션
 
 이 설정은 실제 DPI 패널의 키 잠금 동작을 구성합니다. Home Assistant 사용자 인증
 또는 access-control 기능이 아닙니다.
 
-- **Key lock**은 DPI 패널의 키 잠금을 켜거나 끕니다.
-- **Keylock timeout**은 실제 패널의 마지막 입력 후 3초, 6초 또는 10초 뒤에
+- **키 잠금**은 DPI 패널의 키 잠금을 켜거나 끕니다.
+- **키 잠금 시간**은 실제 패널의 마지막 입력 후 3초, 6초 또는 10초 뒤에
   잠금이 활성화되도록 설정합니다.
+- **키 잠금 방식**이나 **키 잠금 시간**을 선택하면 **키 잠금**도 함께 켜집니다.
 - **Double tap**은 DPI를 두 번 눌러 잠금을 해제한 다음 패널을 기울여 책상을
   움직이는 방식입니다.
 - **Double tap, second press to drive**는 두 번 누르는 동작으로 잠금을 해제하고
@@ -143,8 +156,7 @@ Home Assistant 사용자 지정 통합 구성요소입니다. 패널의 공식 �
 - 위 엔티티로 표현되는 LINAK DPI1C 동작만 지원합니다.
 - Bluetooth 통신 거리, 무선 간섭, 프록시 기능 및 다른 연결의 점유 상태에 따라
   신뢰성이 달라질 수 있습니다.
-- Home Assistant 2026.7.2에서 호환성을 테스트했지만, 그 테스트만으로 이전 또는
-  이후 릴리스의 호환성을 보장하지 않습니다.
+- 높이를 인치나 밀리미터로 표시하도록 설정한 책상은 테스트하지 않았습니다.
 
 ## Reminder automation
 
@@ -230,8 +242,10 @@ Reminder에서 `for: 30 minutes`를 사용하면 Home Assistant를 다시 시작
   확인합니다.
 - **연결할 수 없음:** LINAK 앱 또는 다른 Bluetooth 클라이언트를 닫고,
   Proxy를 더 가까이 옮기고, 활성 연결을 지원하는지 확인한 뒤 다시 시도합니다.
-- **엔티티를 사용할 수 없음:** **Bluetooth 연결**을 켜고 **연결됨** 엔티티와
-  테스트한 Bluetooth Proxy 경로를 확인한 뒤 통합 구성요소를 다시 불러옵니다.
+- **엔티티를 사용할 수 없음:** **Bluetooth 연결**을 켜고 Bluetooth Proxy가 온라인
+  상태로 통신 범위 안에 있는지 확인합니다. 연결이 끊기면 10초 뒤에 한 번, 그
+  뒤로는 5분마다 다시 연결합니다. 바로 시도하려면 통합 구성요소를 다시
+  불러옵니다.
 - **움직임이 시작되지 않거나 중간에 멈춤:** 장애물을 제거하고 명령 전송을
   중지한 뒤 실제 패널로 책상이 정상 작동하는지 확인하고 Home Assistant 로그를
   검토합니다. 책상의 안전 동작을 우회하지 마십시오.

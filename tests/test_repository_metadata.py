@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GIT_EXECUTABLE = shutil.which("git")
 README_PATHS = (ROOT / "README.md", ROOT / "README.ko.md")
 HACS_REPOSITORY_URL = "https://github.com/kkqq9320/ha-linak-dpi1c-control"
-HACS_MY_URL = (
-    "https://my.home-assistant.io/redirect/hacs_repository/"
+MARKETPLACE_MY_URL = (
+    "https://my.home-assistant.io/redirect/marketplace_repository/"
     "?owner=kkqq9320&repository=ha-linak-dpi1c-control&category=integration"
 )
 EXPECTED_KOREAN_ENTITY_TYPES = (
@@ -235,14 +235,15 @@ class RepositoryMetadataTests(unittest.TestCase):
         for warning in korean_warnings:
             self.assertIn(warning, korean_words)
 
-    def test_readmes_document_hacs_custom_repository_installation(self) -> None:
+    def test_readmes_document_marketplace_and_hacs_installation(self) -> None:
         for path in README_PATHS:
             with self.subTest(readme=path.name):
                 readme = path.read_text(encoding="utf-8")
                 self.assertIn("HACS", readme)
                 self.assertIn("Custom repositories", readme)
                 self.assertIn(HACS_REPOSITORY_URL, readme)
-                self.assertIn(HACS_MY_URL, readme)
+                self.assertIn(MARKETPLACE_MY_URL, readme)
+                self.assertIn("Add from link", readme)
 
     def test_readmes_inline_the_exact_linked_automation_yaml(self) -> None:
         for path in README_PATHS:
