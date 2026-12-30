@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import cast
 
 from homeassistant.components.sensor import (
     SensorEntity,
@@ -10,13 +11,23 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory, UnitOfLength
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .client import LinakDpi1cData
 from .coordinator import LinakDpi1cCoordinator
 from .entity import LinakDpi1cEntity
+from .observations import Attribute, DeskEvent
 from .protocol import error_meaning
+
+BLUETOOTH_RECEIPT = SensorEntityDescription(
+    key="bluetooth_receipt",
+    translation_key="bluetooth_receipt",
+    name="Bluetooth receipt",
+    entity_category=EntityCategory.DIAGNOSTIC,
+    native_unit_of_measurement="#",
+    icon="mdi:bluetooth-transfer",
+)
 
 CURRENT_ERROR = SensorEntityDescription(
     key="current_error",
@@ -85,6 +96,7 @@ async def async_setup_entry(
         [
             *(LinakDpi1cSensor(coordinator, description) for description in SENSORS),
             LinakCurrentError(coordinator, CURRENT_ERROR),
+            LinakBluetoothReceipt(coordinator, BLUETOOTH_RECEIPT),
         ]
     )
 
@@ -123,3 +135,50 @@ class LinakCurrentError(LinakDpi1cEntity, SensorEntity):
         if obs.current_error and obs.current_error != "no_error":
             attributes["meaning"] = error_meaning(obs.current_error)
         return attributes
+
+
+class LinakBluetoothReceipt(LinakDpi1cEntity, SensorEntity):
+    """Publish one numbered snapshot per receipt, including during setup."""
+
+    _receipt: DeskEvent | None = None
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Only a receipt changes this sensor."""
+
+    async def async_added_to_hass(self) -> None:
+        self._receipt = None
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.coordinator.client.observations.subscribe(
+                self.entity_description.key, self._publish
+            )
+        )
+
+    @callback
+    def _publish(self, event: DeskEvent) -> None:
+        self._receipt = event
+        self.async_write_ha_state()
+
+    @property
+    def native_value(self) -> int | None:
+        if self._receipt is None:
+            return None
+        return cast(int, self._receipt.attributes["sequence"])
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Attribute] | None:
+        event = self._receipt
+        if event is None:
+            return None
+        fields = dict(event.attributes)
+        del fields["sequence"]
+        fields.update(
+            observed_at=event.observed_at.isoformat(timespec="microseconds"),
+            source=event.event_type,
+        )
+        return fields

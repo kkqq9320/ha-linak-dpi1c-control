@@ -5,8 +5,9 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
+from datetime import datetime
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 
 from bleak import BleakClient
 from bleak.exc import BleakError
@@ -29,7 +30,7 @@ from .bluetooth_helpers import (
 from .commands import CommandTracker
 from .const import MODEL
 from .error_feed import ErrorFeed
-from .observations import DeskObservations
+from .observations import DeskObservations, StatusResult, StatusSource
 from .protocol import (
     BASE_HEIGHT_CM,
     CONFIG_CHAR_UUID,
@@ -237,8 +238,11 @@ class LinakDpi1cClient:
             client = await self._async_client(refreshing=True)
             try:
                 notifications_before_read = self._status_notification_count
+                generation = self._connection_generation
                 status = await self._async_read_status_for_refresh(client)
-                self._handle_status_read(status, notifications_before_read)
+                self._handle_status_read(
+                    status, notifications_before_read, "refresh", client, generation
+                )
                 await self._write_with_client(
                     client, CONFIG_CHAR_UUID, command_name_read()
                 )
@@ -540,6 +544,7 @@ class LinakDpi1cClient:
                     # A replacement can arrive before the old disconnect callback.
                     self._reset_observations()
                 self._connection_generation = generation
+                self.observations.start_connection()
                 self._client = client
                 await client.start_notify(
                     STATUS_CHAR_UUID, current_session(self._status_callback)
@@ -953,13 +958,15 @@ class LinakDpi1cClient:
 
     @callback
     def _status_callback(self, _sender: Any, data: bytearray) -> None:
+        at = self.observations.receipt_time()
         try:
-            self._handle_status(bytes(data), notification=True)
+            self._handle_status(bytes(data), source="notification", at=at)
         except ValueError:
             self._log_malformed_notification()
 
     @callback
     def _config_callback(self, _sender: Any, data: bytearray) -> None:
+        at = self.observations.receipt_time()
         try:
             notification = decode_config_notification(data)
         except ValueError:
@@ -973,8 +980,14 @@ class LinakDpi1cClient:
             self.data.height_cm = raw_to_cm(raw_height, self.data.height_base_cm)
             if not self.data.moving and not self._is_move_task_active():
                 self.data.target_height_cm = round(self.data.height_cm, 1)
+            self.observations.record_receipt(
+                at, "calibration", height_base_cm=self.data.height_base_cm
+            )
         if notification.preset_slot is not None:
             self._set_preset(notification.preset_slot, notification.preset_raw)
+            self.observations.record_receipt(
+                at, "preset", preset_slot=notification.preset_slot + 1
+            )
         if notification.keylock_enabled is not None:
             self.data.keylock_enabled = notification.keylock_enabled
         if notification.keylock_mode in KEYLOCK_MODES[1:]:
@@ -1002,18 +1015,56 @@ class LinakDpi1cClient:
         _LOGGER.warning("Ignored malformed LINAK DPI1C Bluetooth notification")
 
     def _handle_status_read(
-        self, payload: bytes | bytearray, notifications_before_read: int
+        self,
+        payload: bytes | bytearray,
+        notifications_before_read: int,
+        source: Literal["refresh", "resync"],
+        client: BleakClient,
+        generation: object | None,
     ) -> None:
-        if self._status_notification_count == notifications_before_read:
-            self._handle_status(bytes(payload))
+        # Session identity gates history only. Even a late read follows the
+        # original status and configuration processing path.
+        at = None
+        if (
+            generation is not None
+            and generation is self._connection_generation
+            and client is self._client
+            and client.is_connected
+        ):
+            at = self.observations.receipt_time()
+        result: StatusResult
+        if source == "resync" and self._is_move_task_active():
+            result = "moving"
+        elif self._status_notification_count != notifications_before_read:
+            result = "superseded"
+        else:
+            self._handle_status(bytes(payload), source=source, at=at)
+            return
+        self.observations.record_receipt(
+            at,
+            source,
+            height_base_cm=self.data.height_base_cm,
+            payload=payload,
+            result=result,
+        )
 
-    def _handle_status(self, payload: bytes, *, notification: bool = False) -> None:
+    def _handle_status(
+        self,
+        payload: bytes,
+        *,
+        source: StatusSource = "refresh",
+        at: datetime | None = None,
+    ) -> None:
+        base = self.data.height_base_cm
         try:
             status = decode_status_notification(payload, self.data.height_base_cm)
         except ValueError:
             self.observations.reset_motion()
+            self.observations.record_receipt(
+                at, source, height_base_cm=base, payload=payload, result="invalid"
+            )
             raise
-        if notification:
+        if source == "notification":
             self._status_notification_count += 1
             self.observations.status(status)
         self.data.height_cm = status.height_cm
@@ -1040,6 +1091,9 @@ class LinakDpi1cClient:
             self.data.target_height_cm = round(status.height_cm, 1)
         self._reschedule_status_resync()
         self._resume_error_feed()
+        self.observations.record_receipt(
+            at, source, height_base_cm=base, payload=payload, result="applied"
+        )
         self._publish()
 
     def _reschedule_status_resync(self) -> None:
@@ -1092,16 +1146,17 @@ class LinakDpi1cClient:
             if client is None or not client.is_connected:
                 return
             notifications_before_read = self._status_notification_count
+            generation = self._connection_generation
             try:
                 async with asyncio.timeout(STATUS_RESYNC_READ_TIMEOUT):
                     status = await client.read_gatt_char(STATUS_CHAR_UUID)
             except (BleakError, TimeoutError):
                 _LOGGER.debug("LINAK DPI1C status resync read failed")
                 return
-            if self._is_move_task_active():
-                return
             try:
-                self._handle_status_read(status, notifications_before_read)
+                self._handle_status_read(
+                    status, notifications_before_read, "resync", client, generation
+                )
             except ValueError:
                 self._log_malformed_notification()
 

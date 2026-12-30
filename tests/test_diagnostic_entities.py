@@ -6,9 +6,15 @@ import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
-from test_client_runtime import _import_platform
+from test_client_runtime import (
+    _DiagnosticBle,
+    _FakeHass,
+    _import_platform,
+    client_module,
+    protocol_module,
+)
 
 from custom_components.linak_dpi1c.commands import CommandTracker
 from custom_components.linak_dpi1c.observations import DeskEvent, DeskObservations
@@ -106,7 +112,9 @@ class DiagnosticTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(item._attr_unique_id, f"{address}_{key}")
             self.assertEqual(item._attr_translation_key, key)
             item.hass = self.hass
-            domain = "sensor" if key == "current_error" else "event"
+            domain = (
+                "sensor" if key in ("current_error", "bluetooth_receipt") else "event"
+            )
             item.entity_id = f"{domain}.renamed_{key}"
             item.removers = []
             item.async_on_remove = item.removers.append
@@ -119,6 +127,7 @@ class DiagnosticTest(unittest.IsolatedAsyncioTestCase):
             diagnostics,
             [
                 "current_error",
+                "bluetooth_receipt",
                 "last_error",
                 "unparsed_signal",
                 "suspected_rollback",
@@ -126,6 +135,115 @@ class DiagnosticTest(unittest.IsolatedAsyncioTestCase):
             ],
         )
         return diagnostics
+
+    async def test_receipt_sensor(self):
+        client = client_module.LinakDpi1cClient(_FakeHass(), "test", "Desk")
+        client._async_ble_device = AsyncMock(return_value=object())
+        self.addAsyncCleanup(client.async_disconnect)
+        ble = _DiagnosticBle()
+        self.enterContext(
+            patch.object(client_module, "establish_connection", return_value=ble)
+        )
+        obs = client.observations
+        at = AT.replace(microsecond=123456)
+        obs.utcnow = lambda: at
+        sensor = (await self.entities(obs, "test"))["bluetooth_receipt"]
+        sensor.coordinator.data = client.data
+        description = sensor.entity_description
+        self.assertTrue(description.native_unit_of_measurement)
+        self.assertIsNone(description.state_class)
+        for language, name in (("ko", "블루투스 수신"), ("en", "Bluetooth receipt")):
+            labels = await translations(self.hass, language, "entity", [])
+            self.assertEqual(
+                labels["component.linak_dpi1c.entity.sensor.bluetooth_receipt.name"],
+                name,
+            )
+        self.assertIsNone(sensor.native_value)
+        writes = []
+        sensor.async_write_ha_state = lambda: writes.append(
+            (sensor.native_value, sensor.extra_state_attributes, sensor.available)
+        )
+        await client.async_refresh()
+        await sensor.async_added_to_hass()
+        obs.mark_ready()
+        for raw in (2000, 2000, 2100):
+            ble.status(raw, 0)
+        sensor._handle_coordinator_update()
+        await client.async_release_connection()
+        sensor.coordinator.last_update_success = False
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 4)
+        self.assertEqual(len(writes), 4)
+
+        async def burst(*args, **kwargs):
+            ble.write_gatt_char.side_effect = None
+            self.assertFalse(client.data.connected)
+            ble.status(1800, 1)
+            ble.status(1800, 1)
+            ble.callbacks[protocol_module.CONFIG_CHAR_UUID](
+                None, bytearray.fromhex("0103016419")
+            )
+
+        ble.write_gatt_char.side_effect = burst
+        await client.async_resume_connection()
+        self.assertEqual([n for n, _, _ in writes], list(range(1, 9)))
+        self.assertTrue(all(available for _, _, available in writes))
+        self.assertEqual(
+            [attrs["connection"] for _, attrs, _ in writes], [1] * 4 + [2] * 4
+        )
+        self.assertEqual(
+            [attrs.get("hex_value") for _, attrs, _ in writes],
+            ["D0070000"] * 3 + ["34080000", "08071000", "08071000", None, "D0070000"],
+        )
+        self.assertEqual(
+            writes[1][1],
+            {
+                "source": "notification",
+                "observed_at": at.isoformat(),
+                "connection": 1,
+                "height_base_cm": 60,
+                "length": 4,
+                "hex_value": "D0070000",
+                "result": "applied",
+            },
+        )
+        self.assertIsNot(writes[1][1], writes[2][1])
+        self.assertEqual(
+            writes[6][1],
+            {
+                "source": "calibration",
+                "observed_at": at.isoformat(),
+                "connection": 2,
+                "height_base_cm": 65,
+            },
+        )
+        self.assertEqual(writes[7][1]["height_base_cm"], 65)
+        for remove in sensor.removers:
+            remove()
+        ble.status(1800, 0)
+        await sensor.async_added_to_hass()
+        sensor._handle_coordinator_update()
+        self.assertIsNone(sensor.native_value)
+        self.assertFalse(sensor.extra_state_attributes)
+        self.assertEqual(len(writes), 8)
+        ble.status(1900, 0)
+        self.assertEqual(writes[-1][0], 10)
+        self.assertEqual(len(writes), 9)
+        self.assertFalse(self.tasks)
+        self.service.assert_not_called()
+
+    async def test_receipt_sensor_disabled_and_fresh_instance(self):
+        self.obs.record_receipt(AT, "preset", preset_slot=1)
+        self.obs.mark_ready()
+        self.obs.record_receipt(AT, "preset", preset_slot=2)
+        for obs in (self.obs, DeskObservations()):
+            sensor = (await self.entities(obs))["bluetooth_receipt"]
+            await sensor.async_added_to_hass()
+            obs.mark_ready()
+            self.assertFalse(sensor.writes)
+            self.assertIsNone(sensor.native_value)
+            self.assertFalse(sensor.extra_state_attributes)
+        self.assertFalse(self.tasks)
 
     async def test_restore_and_drain(self):
         items = await self.entities(self.obs)

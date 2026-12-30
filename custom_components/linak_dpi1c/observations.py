@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from time import monotonic_ns
 from types import MappingProxyType
@@ -18,6 +18,8 @@ _LOGGER = logging.getLogger(__name__)
 
 Attribute = str | int | float | bool | None
 Overlap = Callable[[int, int], Mapping[str, Attribute]]
+StatusSource = Literal["notification", "refresh", "resync"]
+StatusResult = Literal["applied", "invalid", "superseded", "moving"]
 Reception = Literal["pending", "receiving", "unsupported", "failed"]
 
 
@@ -59,9 +61,61 @@ class DeskObservations:
         self.overlap = overlap
         self._listeners: dict[str, list[Listener]] = defaultdict(list)
         self._pending: deque[DeskEvent] = deque(maxlen=32)
+        self._pending_receipts: deque[DeskEvent] = deque(maxlen=32)
+        self._startup_dropped = 0
+        self._receipt_sequence = 0
+        self._connection = 0
         self._ready = False
         self.dropped_events = False
         self.reset_connection()
+
+    def start_connection(self) -> None:
+        """Number sessions before the first subscription can deliver data."""
+        self._connection += 1
+
+    def receipt_time(self) -> datetime | None:
+        """A diagnostic clock failure must not discard an incoming packet."""
+        try:
+            return self.utcnow()
+        except Exception:  # noqa: BLE001 - never log diagnostic input
+            self.warn_once()
+            return None
+
+    def record_receipt(
+        self,
+        at: datetime | None,
+        source: StatusSource | Literal["calibration", "preset"],
+        *,
+        height_base_cm: float | None = None,
+        preset_slot: int | None = None,
+        payload: bytes | bytearray | None = None,
+        result: StatusResult | None = None,
+    ) -> None:
+        """Keep only status bytes or the selected configuration marker."""
+        if at is None:
+            return
+        self._receipt_sequence += 1
+        if self._ready and not self._listeners.get("bluetooth_receipt"):
+            return
+        try:
+            fields: dict[str, Attribute] = {
+                "sequence": self._receipt_sequence,
+                "connection": self._connection,
+            }
+            if source == "preset":
+                fields["preset_slot"] = preset_slot
+            else:
+                fields["height_base_cm"] = height_base_cm
+                if source != "calibration":
+                    assert payload is not None and result is not None
+                    fields.update(length=len(payload), result=result)
+                    if len(payload) <= 512:
+                        fields["hex_value"] = payload.hex().upper()
+                    else:
+                        fields["omitted"] = True
+            self.emit(DeskEvent("bluetooth_receipt", source, at, fields))
+        except Exception:  # noqa: BLE001 - isolate serialization and delivery
+            self.warn_once()
 
     def reset_connection(self) -> None:
         """Drop connection-local data, keeping entity subscriptions intact."""
@@ -103,11 +157,29 @@ class DeskObservations:
         self._ready = True
         while self._pending:
             self._deliver(self._pending.popleft())
+        while self._pending_receipts:
+            receipt = self._pending_receipts.popleft()
+            try:
+                if self._startup_dropped:
+                    receipt = replace(
+                        receipt,
+                        attributes=dict(
+                            receipt.attributes, startup_dropped=self._startup_dropped
+                        ),
+                    )
+                    self._startup_dropped = 0
+                self._deliver(receipt)
+            except Exception:  # noqa: BLE001 - keep draining other receipts
+                self.warn_once()
 
     def emit(self, event: DeskEvent) -> None:
         """Buffer only during initial setup, including events from command tracking."""
         if self._ready:
             self._deliver(event)
+        elif event.key == "bluetooth_receipt":
+            if len(self._pending_receipts) == self._pending_receipts.maxlen:
+                self._startup_dropped += 1
+            self._pending_receipts.append(event)
         else:
             overflow = len(self._pending) == self._pending.maxlen
             self._pending.append(event)
