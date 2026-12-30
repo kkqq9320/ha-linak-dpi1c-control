@@ -7,6 +7,7 @@ the captured Desk Connect Bluetooth traffic.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 BASE_HEIGHT_CM = 60.0
 MIN_HEIGHT_CM = 60.0
@@ -29,6 +30,7 @@ PHYSICAL_STOP_OFFSET_CM = 0.5
 LINAK_DPI1C_SERVICE_UUID = "99fa0001-338a-1024-8a49-009c0215f78a"
 LINAK_LOCAL_NAMES = ("DESKER",)
 CTRL_CHAR_UUID = "99fa0002-338a-1024-8a49-009c0215f78a"
+ERROR_CHAR_UUID = "99fa0003-338a-1024-8a49-009c0215f78a"
 CONFIG_CHAR_UUID = "99fa0011-338a-1024-8a49-009c0215f78a"
 STATUS_CHAR_UUID = "99fa0021-338a-1024-8a49-009c0215f78a"
 MOVE_CHAR_UUID = "99fa0031-338a-1024-8a49-009c0215f78a"
@@ -48,6 +50,39 @@ KEYLOCK_MODES = (
 
 # The settings byte also holds the display unit (0x04 inch, 0x80 mm) and a timer flag.
 SETTINGS_ONE_TOUCH = 0x18
+
+
+@dataclass(frozen=True)
+class ErrorReport:
+    """Interpretation of 0003, independent of subscription state."""
+
+    kind: Literal["unknown", "unparsed", "oversize", "current", "occurrence", "clear"]
+    code: str | None = None
+    hex_value: str | None = None
+    length: int | None = None
+
+
+def decode_error(payload: bytes) -> ErrorReport:
+    """No DPI1C packet format for an active or cleared error is verified yet."""
+    if not payload:
+        return ErrorReport("unknown")
+    if len(payload) > 8:
+        return ErrorReport("oversize", length=len(payload))
+    return ErrorReport("unparsed", hex_value=payload.hex().upper())
+
+
+def error_meaning(code: str) -> str:
+    """Return a translation key for an independently verified panel code."""
+    return {
+        "E01": "position_unknown",
+        "E02": "overload_up",
+        "E03": "overload_down",
+        "E09": "internal_communication",
+        "E53": "anti_collision_channel_1",
+        "E54": "anti_collision_channel_2",
+        "E55": "anti_collision_channel_3",
+        "E56": "anti_collision_channel_4",
+    }.get(code, "unknown")
 
 
 @dataclass(frozen=True)
