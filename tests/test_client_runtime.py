@@ -3405,6 +3405,24 @@ class TargetGapTest(_CommandTestCase):
                         self.client.data.target_height_cm, self.client.data.height_cm
                     )
 
+    async def test_target_gap_during_write_preparation(self):
+        await self.client.async_move_to_height(100)
+        utcnow = self.client.observations.utcnow
+
+        def slow_preparation():
+            self.client.observations.utcnow = utcnow
+            self.now += 150_000_000
+            return utcnow()
+
+        self.client.observations.utcnow = slow_preparation
+        await self.client._move_task
+        self.assertEqual(self.wire(), [self.TARGET, self.STOP, self.END])
+        (result,) = self.results("target_gap")
+        self.assertEqual(result["target_count"], 1)
+        self.assertEqual(
+            result["target_attempted_at"], self.stages("sent")[0]["attempted_at"]
+        )
+
     async def test_target_gap_slow_writes_and_other_limits(self):
         for index, delay in ((1, 150), (2, 150), (2, 10000), (2, 45000), (3, 3000)):
             with self.subTest(write=index, delay_ms=delay):

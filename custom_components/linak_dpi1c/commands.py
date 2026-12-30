@@ -67,6 +67,7 @@ class _Evidence:
     stop_reason: str | None = None
     completed_ms: int | None = None
     sent_at: datetime | None = None
+    skipped: bool = False
 
     def fields(self, end_ms: int) -> dict[str, Attribute]:
         attrs = self.command.identity
@@ -228,7 +229,7 @@ class CommandTracker:
         )
 
     @contextmanager
-    def write(self, wire: str) -> Iterator[None]:
+    def write(self, wire: str) -> Iterator[_Evidence]:
         """Capture an attempt immediately before the write, then its actual return."""
         with self.request("internal") as command:
             purpose = command.stop_reason
@@ -245,21 +246,26 @@ class CommandTracker:
                 command.first_attempt_ms = attempt.start_ms
             self._remember(attempt)
             results = command.results
-            results[f"{part}_attempted_at"] = attempt.at.isoformat()
             outcome = "failed"
             try:
-                yield
+                yield attempt
+                if attempt.skipped:
+                    # A repeat can expire during preparation, before yielding to BLE.
+                    self._history.pop()
+                    return
                 outcome = "sent"
             except asyncio.CancelledError:
                 outcome = "cancelled"
                 raise
             finally:
-                attempt.completed_ms = self._obs.now_ms()
-                at = self._obs.utcnow()
-                results[f"{part}_result"] = outcome
-                results[f"{part}_completed_at"] = at.isoformat()
-                if outcome != "sent":
-                    results["transmission"] = "unknown"
+                if not attempt.skipped:
+                    attempt.completed_ms = self._obs.now_ms()
+                    at = self._obs.utcnow()
+                    results[f"{part}_attempted_at"] = attempt.at.isoformat()
+                    results[f"{part}_result"] = outcome
+                    results[f"{part}_completed_at"] = at.isoformat()
+                    if outcome != "sent":
+                        results["transmission"] = "unknown"
 
             attempt.sent_at = at
             results["transmission"] = "sent"

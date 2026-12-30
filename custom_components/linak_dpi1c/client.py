@@ -736,11 +736,16 @@ class LinakDpi1cClient:
 
     async def _async_write_target(self, move: _Move, payload: bytes) -> bool:
         """Measure start to start, including time spent inside the previous BLE write."""
-        now_ns = monotonic_ns()
-        if move.expired(now_ns):
-            return False
-        move.last_target_ns = now_ns
-        await self._write_with_client(move.client, MOVE_CHAR_UUID, payload)
+        try:
+            with self._commands.write("target") as attempt:
+                now_ns = monotonic_ns()
+                if move.expired(now_ns):
+                    attempt.skipped = True
+                    return False
+                move.last_target_ns = now_ns
+                await move.client.write_gatt_char(MOVE_CHAR_UUID, payload, response=False)
+        except BleakError:
+            raise LinakDpi1cError("Failed to write BLE command") from None
         return True
 
     async def _async_stop_on_connection(self, move: _Move, delay: float) -> None:
