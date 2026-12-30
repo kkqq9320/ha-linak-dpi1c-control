@@ -156,7 +156,9 @@ class LinakDpi1cClient:
         self._operation_lock = asyncio.Lock()
         self._movement_lock = asyncio.Lock()
         self._move_task: asyncio.Task[None] | None = None
+        self._active_move: _Move | None = None
         self._move_request_generation = 0
+        self._queued_requests: dict[int, asyncio.Event] = {}
         self._move_setup_interrupt: asyncio.Event | None = None
         self._move_restart_required = False
         self._move_restart_handshake_required = False
@@ -219,8 +221,7 @@ class LinakDpi1cClient:
         self.observations.reset_connection()
 
     async def async_disconnect(self) -> None:
-        self._invalidate_move_requests()
-        async with self._control(self._movement_lock):
+        async with self._movement_request():
             self._move_restart_required = False
             self._move_restart_handshake_required = False
             await self._async_cancel_move_task("disconnected")
@@ -231,8 +232,7 @@ class LinakDpi1cClient:
     async def async_release_connection(self) -> None:
         """Disconnect and keep automatic refreshes from reconnecting."""
         self._released = True
-        self._invalidate_move_requests()
-        async with self._control(self._movement_lock):
+        async with self._movement_request():
             self._move_restart_required = False
             self._move_restart_handshake_required = False
             await self._async_cancel_move_task("disconnected")
@@ -303,10 +303,7 @@ class LinakDpi1cClient:
         """Move using a target resolved after movement-state serialization."""
         command = self._commands.current()
         command.reason = "replaced"
-        self._move_request_generation += 1
-        request_generation = self._move_request_generation
-        self._interrupt_move_setup()
-        async with self._control(self._movement_lock):
+        async with self._movement_request() as request_generation:
             if request_generation != self._move_request_generation:
                 return
 
@@ -361,6 +358,7 @@ class LinakDpi1cClient:
                 self._move_restart_required = False
                 self.data.target_height_cm = round(target, 1)
                 self._publish()
+                self._active_move = move
                 self._move_task = self.hass.async_create_task(
                     self._async_move_loop(target, move)
                 )
@@ -388,12 +386,11 @@ class LinakDpi1cClient:
             command.reason = "stopped"
 
     async def _async_stop(self) -> None:
-        self._invalidate_move_requests()
         self._stops_in_progress += 1
         try:
             self._cancel_status_resync(cancel_read=True)
             self._limit_refresh_read()
-            async with self._control(self._movement_lock):
+            async with self._movement_request():
                 self._move_restart_required = False
                 self._move_restart_handshake_required = False
                 was_ble_move = self._is_move_task_active()
@@ -629,18 +626,34 @@ class LinakDpi1cClient:
 
         return service_info.device
 
+    def _same_move_connection(self, move: _Move) -> bool:
+        return (
+            self._client is move.client
+            and self._connection_generation is move.connection_generation
+            and move.client.is_connected
+        )
+
     def _owns_move(self, move: _Move) -> bool:
         return (
             self._move_request_generation == move.request_generation
-            and self._client is move.client
-            and self._connection_generation is move.connection_generation
-            and move.client.is_connected
+            and self._same_move_connection(move)
         )
 
     async def _async_move_loop(self, target_cm: float, move: _Move) -> None:
         with self._commands.request("internal") as command:
             command.target_height_cm = target_cm
-            await self._async_run_move(target_cm, move)
+            try:
+                await self._async_run_move(target_cm, move)
+                # Keep the BLE move available for takeover without holding the
+                # operation lock. A rejected or withdrawn request also wakes us.
+                while self._queued_requests and self._same_move_connection(move):
+                    await next(iter(self._queued_requests.values())).wait()
+            finally:
+                if self._move_task is asyncio.current_task():
+                    self._move_task = None
+                    self._active_move = None
+                    self._resume_error_feed()
+                    self._reschedule_status_resync()
 
     async def _async_run_move(self, target_cm: float, move: _Move) -> None:
         command = self._commands.current()
@@ -652,9 +665,10 @@ class LinakDpi1cClient:
             has_started = False
             while True:
                 async with self._control(self._operation_lock):
-                    if not self._owns_move(move):
-                        if self._move_request_generation == move.request_generation:
-                            command.reason = "disconnected"
+                    if not self._same_move_connection(move):
+                        command.reason = "disconnected"
+                        return
+                    if self._move_request_generation != move.request_generation:
                         return
 
                     completion_reason = self._move_completion_reason(target_cm)
@@ -703,11 +717,6 @@ class LinakDpi1cClient:
             if self.data.height_cm is not None:
                 self.data.target_height_cm = round(self.data.height_cm, 1)
             self._publish()
-        finally:
-            if self._move_task is asyncio.current_task():
-                self._move_task = None
-                self._resume_error_feed()
-                self._reschedule_status_resync()
 
     def _move_completion_reason(self, target_cm: float) -> str | None:
         current_height = self.data.height_cm
@@ -935,15 +944,21 @@ class LinakDpi1cClient:
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    def _invalidate_move_requests(self) -> None:
-        """Invalidate queued target requests and interrupt active setup."""
+    @asynccontextmanager
+    async def _movement_request(self) -> AsyncIterator[int]:
+        """Fence off repeats immediately, then take over under the movement lock."""
         self._move_request_generation += 1
-        self._interrupt_move_setup()
-
-    def _interrupt_move_setup(self) -> None:
-        """Wake an active target setup so a newer command can take over."""
+        generation = self._move_request_generation
         if self._move_setup_interrupt is not None:
             self._move_setup_interrupt.set()
+        self._queued_requests[generation] = asyncio.Event()
+        try:
+            async with self._control(self._movement_lock):
+                self._queued_requests.pop(generation).set()
+                yield generation
+        finally:
+            if waiting := self._queued_requests.pop(generation, None):
+                waiting.set()
 
     def _move_setup_is_stale(
         self,
@@ -957,9 +972,12 @@ class LinakDpi1cClient:
 
     def _cancel_move_task(self, reason: str = "cancelled") -> None:
         if self._move_task and not self._move_task.done():
+            if self._active_move and not self._same_move_connection(self._active_move):
+                reason = "disconnected"
             self._commands.cancelling(self._move_task, reason)
             self._move_task.cancel()
         self._move_task = None
+        self._active_move = None
 
     def _has_arrived(self) -> bool:
         """Return whether the desk stands still at the target of the last move."""
@@ -971,7 +989,12 @@ class LinakDpi1cClient:
         )
 
     def _is_move_task_active(self) -> bool:
-        return bool(self._move_task and not self._move_task.done())
+        move = self._active_move
+        return bool(
+            self._move_task
+            and not self._move_task.done()
+            and (move is None or self._same_move_connection(move))
+        )
 
     def _clamp_target_height(self, height_cm: float) -> float:
         """Clamp a display target height to the calibrated desk travel range."""

@@ -3514,6 +3514,154 @@ class TargetGapTest(_CommandTestCase):
                 tail = [] if expected == "disconnected" else [self.STOP, self.END]
                 self.assertEqual(self.wire(), [self.TARGET] + tail)
 
+    async def test_target_gap_queued_handoff(self):
+        for target, gap_ms in ((70, 80), (96, 80), (None, 80), (70, 250), (None, 250)):
+            with self.subTest(target=target, gap_ms=gap_ms):
+                self.reset_move()
+                saving = asyncio.Event()
+                release = asyncio.Event()
+                writes = []
+
+                async def record(characteristic, payload, **kwargs):
+                    if characteristic == client_module.CONFIG_CHAR_UUID:
+                        saving.set()
+                        await release.wait()
+                    else:
+                        writes.append((self.now, (characteristic, payload)))
+
+                self.ble.write_gatt_char.side_effect = record
+                await self.client.async_move_to_height(90)
+                self.client._status_callback(None, _status(2070, 1))
+                async with asyncio.timeout(1):
+                    save = asyncio.create_task(self.client.async_save_preset(1))
+                    await saving.wait()
+                    # The repeat is queued for the operation lock before the
+                    # new request queues for the movement lock held by save.
+                    await self.yield_once(0)
+                    self.now = writes[0][0] + gap_ms * 1_000_000
+                    request = asyncio.create_task(
+                        self.client.async_stop()
+                        if target is None
+                        else self.client.async_move_to_height(target)
+                    )
+                    await self.yield_once(0)
+                    release.set()
+                    await save
+                    await request
+                    if target is not None:
+                        await self.client.async_stop()
+
+                expected = [(self.MOVE, b"\xb8\x0b"), self.STOP, self.END]
+                if target is not None:
+                    expected += [
+                        (self.MOVE, client_module.command_target_height(target)),
+                        self.STOP,
+                        self.END,
+                    ]
+                self.assertEqual([wire for _, wire in writes], expected)
+                if target is None:
+                    self.results("cancelled", "stopped")
+                else:
+                    self.assertEqual(writes[3][0] - writes[2][0], 2_000_000_000)
+                    self.results("replaced", "cancelled", "stopped")
+
+    async def test_target_gap_queued_handoff_interrupted(self):
+        for action, reasons in (
+            ("cancel", ("cancelled", "cancelled")),
+            ("delete", ("cancelled", "not_sent")),
+            ("panel", ("physical_override", "physical_override")),
+            ("session", ("disconnected", "cancelled", "stopped")),
+        ):
+            with self.subTest(action=action):
+                self.reset_move()
+                client = self.client
+                client._set_preset(0, 3600)
+                await client.async_move_to_height(100)
+                client._status_callback(None, _status(2070, 1))
+                old = client._move_task
+                async with asyncio.timeout(1):
+                    async with client._movement_lock:
+                        request = asyncio.create_task(client.async_move_to_preset(0))
+                        await self.yield_once(0)
+                        await self.yield_once(0)
+                        self.assertFalse(old.done())
+                        # A setting holding the movement lock can still write.
+                        async with client._operation_lock:
+                            if action == "cancel":
+                                request.cancel()
+                            elif action == "delete":
+                                client._set_preset(0, None)
+                            elif action == "panel":
+                                client._status_callback(None, _status(2050, -1))
+                            else:
+                                client._connection_generation = object()
+                        if action == "cancel":
+                            with self.assertRaises(asyncio.CancelledError):
+                                await request
+                            await old
+                    if action == "delete":
+                        with self.assertRaisesRegex(HomeAssistantError, "not loaded"):
+                            await request
+                    elif action != "cancel":
+                        await request
+                    if action == "session":
+                        await client.async_stop()
+                    await asyncio.gather(old, return_exceptions=True)
+                    await self.yield_once(0)  # Run the move's completion callback.
+
+                self.assertIsNone(client._move_task)
+                self.results(*reasons)
+                if action == "session":
+                    self.assertEqual(
+                        self.wire(),
+                        [self.TARGET, (self.MOVE, b"\x10\x0e"), self.STOP, self.END],
+                    )
+                else:
+                    self.assertEqual(self.wire(), [self.TARGET])
+
+    async def test_target_gap_queued_during_expiry_stop(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def pause(*args, **kwargs):
+            if args == self.STOP and not started.is_set():
+                started.set()
+                await release.wait()
+
+        self.ble.write_gatt_char.side_effect = pause
+        await self.client.async_move_to_height(100)
+        self.client._status_callback(None, _status(2070, 1))
+        self.now += 200_000_000
+        async with asyncio.timeout(1):
+            await started.wait()
+            # Save holds the movement lock but needs the expiring move's
+            # operation lock. The replacement must still inherit the move.
+            save = asyncio.create_task(self.client.async_save_preset(1))
+            await self.yield_once(0)
+            request = asyncio.create_task(self.client.async_move_to_height(70))
+            await self.yield_once(0)
+            release.set()
+            await save
+            await request
+            await self.client.async_stop()
+
+        self.assertEqual(
+            [wire for wire in self.wire() if wire[0] != client_module.CONFIG_CHAR_UUID],
+            [
+                self.TARGET,
+                self.STOP,
+                self.STOP,
+                self.END,
+                (self.MOVE, b"\xe8\x03"),
+                self.STOP,
+                self.END,
+            ],
+        )
+        old, new, _ = self.results("target_gap", "cancelled", "stopped")
+        self.assertEqual(old["timeout_stop_result"], "sent")
+        self.assertEqual(old["timeout_heartbeat_result"], "not_attempted")
+        self.assertEqual(new["restart_heartbeat_result"], "sent")
+
     async def test_target_gap_preemption_before_expiry(self):
         for action in ("stop", "replace", "panel"):
             with self.subTest(action=action):
