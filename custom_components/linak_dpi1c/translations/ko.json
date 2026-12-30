@@ -55,7 +55,250 @@
       "keylock_mode": { "name": "키 잠금 방식" },
       "keylock_timeout": { "name": "키 잠금 시간" }
     },
+    "event": {
+      "last_error": {
+        "name": "마지막 오류",
+        "state_attributes": {
+          "event_type": {"name": "사건 유형", "state": {"reported": "책상에서 알림", "found_on_read": "연결 시 확인"}},
+          "observed_at": {"name": "관찰 시각(UTC)"},
+          "code": {"name": "오류 코드"},
+          "meaning": {
+            "name": "오류 설명",
+            "state": {
+              "position_unknown": "위치 미확인",
+              "overload_up": "상승 중 과부하",
+              "overload_down": "하강 중 과부하",
+              "internal_communication": "내부 통신 충돌",
+              "anti_collision_channel_1": "1번 채널 충돌 방지 작동",
+              "anti_collision_channel_2": "2번 채널 충돌 방지 작동",
+              "anti_collision_channel_3": "3번 채널 충돌 방지 작동",
+              "anti_collision_channel_4": "4번 채널 충돌 방지 작동",
+              "unknown": "설명 미확인"
+            }
+          }
+        }
+      },
+      "unparsed_signal": {
+        "name": "미해석 신호",
+        "state_attributes": {
+          "event_type": {"name": "사건 유형", "state": {"unparsed": "미해석", "oversize": "길이 초과"}},
+          "observed_at": {"name": "관찰 시각(UTC)"},
+          "hex_value": {"name": "신호(16진수)"},
+          "length": {"name": "길이(바이트)"}
+        }
+      },
+      "suspected_rollback": {
+        "name": "충돌 방지 추정",
+        "state_attributes": {
+          "event_type": {"name": "사건 유형", "state": {"suspected": "반전 감지"}},
+          "observed_at": {"name": "관찰 시각(UTC)"},
+          "reversed_at": {"name": "반전 시각(UTC)"},
+          "stopped_at": {"name": "정지 시각(UTC)"},
+          "direction": {"name": "원래 방향", "state": {"up": "상승 후", "down": "하강 후"}},
+          "peak_height_cm": {"name": "반전 높이(cm)"},
+          "stop_height_cm": {"name": "정지 높이(cm)"},
+          "distance_cm": {"name": "복귀 거리(cm)"},
+          "command_overlap": {
+            "name": "같은 시간대 HA 명령",
+            "state": {
+              "sent": "HA 명령 전송됨",
+              "requested": "HA 요청만 확인",
+              "uncertain": "HA 명령 전송 불명",
+              "unknown": "HA 명령 여부 판단 불가",
+              "none": "HA 명령 기록 없음"
+            }
+          },
+          "command_type": {
+            "name": "명령 종류",
+            "state": {"up": "올림", "down": "내림", "height": "높이 지정", "preset": "프리셋", "stop": "정지", "internal": "내부 명령"}
+          },
+          "request_id": {"name": "요청 번호"},
+          "requested_at": {"name": "요청 시각(UTC)"},
+          "write_type": {"name": "전송 종류", "state": {"target": "목표 높이", "stop": "정지", "stop_target": "정지 보조 목표", "heartbeat": "종료 신호"}},
+          "stop_reason": {
+            "name": "정지 목적",
+            "state": {
+              "manual": "정지 요청",
+              "restart": "재이동 전 정지",
+              "interrupted": "중단 시 정지",
+              "arrival": "도착 시 정지",
+              "timeout": "시간 초과 시 정지"
+            }
+          },
+          "attempted_at": {"name": "전송 시도 시각(UTC)"},
+          "sent_at": {"name": "전송 시각(UTC)"}
+        }
+      },
+      "ha_motion_command": {
+        "name": "HA 이동 명령",
+        "state_attributes": {
+          "event_type": {"name": "사건 유형", "state": {"requested": "요청", "sent": "Bluetooth로 전송", "finished": "처리 종료"}},
+          "observed_at": {"name": "관찰 시각(UTC)"},
+          "command_type": {
+            "name": "명령 종류",
+            "state": {"up": "올림", "down": "내림", "height": "높이 지정", "preset": "프리셋", "stop": "정지", "internal": "내부 명령"}
+          },
+          "request_id": {"name": "요청 번호"},
+          "requested_at": {"name": "요청 시각(UTC)"},
+          "write_type": {"name": "전송 종류", "state": {"target": "목표 높이", "stop": "정지", "stop_target": "정지 보조 목표", "heartbeat": "종료 신호"}},
+          "stop_reason": {
+            "name": "정지 목적",
+            "state": {
+              "manual": "정지 요청",
+              "restart": "재이동 전 정지",
+              "interrupted": "중단 시 정지",
+              "arrival": "도착 시 정지",
+              "timeout": "시간 초과 시 정지"
+            }
+          },
+          "attempted_at": {"name": "전송 시도 시각(UTC)"},
+          "sent_at": {"name": "전송 시각(UTC)"},
+          "preset": {"name": "프리셋 번호"},
+          "requested_height_cm": {"name": "요청 높이(cm)"},
+          "target_height_cm": {"name": "목표 높이(cm)"},
+          "stop_target_cm": {"name": "정지 보조 목표(cm)"},
+          "transmission": {"name": "마지막 전송", "state": {"sent": "전송됨", "not_attempted": "미시도", "unknown": "전송 결과 불명"}},
+          "reason": {
+            "name": "종료 사유",
+            "state": {
+              "arrived": "목표 도착",
+              "stopped": "정지 처리",
+              "not_sent": "미전송",
+              "replaced": "새 요청으로 교체",
+              "cancelled": "취소",
+              "physical_override": "반대 움직임 감지",
+              "timeout": "시간 초과",
+              "communication_failure": "통신 실패",
+              "unknown": "전송 결과 불명",
+              "disconnected": "연결 끊김",
+              "sent": "Bluetooth로 전송"
+            }
+          },
+          "target_count": {"name": "목표 전송 횟수"},
+          "last_target_sent_at": {"name": "마지막 목표 전송 시각(UTC)"},
+          "target_result": {"name": "이동 목표", "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}},
+          "target_attempted_at": {"name": "이동 목표 시도 시각(UTC)"},
+          "target_completed_at": {"name": "이동 목표 처리 시각(UTC)"},
+          "stop_result": {"name": "정지", "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}},
+          "stop_attempted_at": {"name": "정지 시도 시각(UTC)"},
+          "stop_completed_at": {"name": "정지 처리 시각(UTC)"},
+          "stop_target_result": {
+            "name": "정지 보조 목표",
+            "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}
+          },
+          "stop_target_attempted_at": {"name": "정지 보조 목표 시도 시각(UTC)"},
+          "stop_target_completed_at": {"name": "정지 보조 목표 처리 시각(UTC)"},
+          "heartbeat_result": {"name": "종료 신호", "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}},
+          "heartbeat_attempted_at": {"name": "종료 신호 시도 시각(UTC)"},
+          "heartbeat_completed_at": {"name": "종료 신호 처리 시각(UTC)"},
+          "manual_stop_result": {"name": "정지 요청", "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}},
+          "manual_stop_attempted_at": {"name": "정지 요청 시도 시각(UTC)"},
+          "manual_stop_completed_at": {"name": "정지 요청 처리 시각(UTC)"},
+          "manual_stop_target_result": {
+            "name": "정지 요청 · 정지 보조 목표",
+            "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}
+          },
+          "manual_stop_target_attempted_at": {"name": "정지 요청 · 정지 보조 목표 시도 시각(UTC)"},
+          "manual_stop_target_completed_at": {"name": "정지 요청 · 정지 보조 목표 처리 시각(UTC)"},
+          "manual_heartbeat_result": {
+            "name": "정지 요청 · 종료 신호",
+            "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}
+          },
+          "manual_heartbeat_attempted_at": {"name": "정지 요청 · 종료 신호 시도 시각(UTC)"},
+          "manual_heartbeat_completed_at": {"name": "정지 요청 · 종료 신호 처리 시각(UTC)"},
+          "restart_stop_result": {
+            "name": "재이동 전 정지",
+            "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}
+          },
+          "restart_stop_attempted_at": {"name": "재이동 전 정지 시도 시각(UTC)"},
+          "restart_stop_completed_at": {"name": "재이동 전 정지 처리 시각(UTC)"},
+          "restart_stop_target_result": {
+            "name": "재이동 전 정지 · 정지 보조 목표",
+            "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}
+          },
+          "restart_stop_target_attempted_at": {"name": "재이동 전 정지 · 정지 보조 목표 시도 시각(UTC)"},
+          "restart_stop_target_completed_at": {"name": "재이동 전 정지 · 정지 보조 목표 처리 시각(UTC)"},
+          "restart_heartbeat_result": {
+            "name": "재이동 전 정지 · 종료 신호",
+            "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}
+          },
+          "restart_heartbeat_attempted_at": {"name": "재이동 전 정지 · 종료 신호 시도 시각(UTC)"},
+          "restart_heartbeat_completed_at": {"name": "재이동 전 정지 · 종료 신호 처리 시각(UTC)"},
+          "interrupted_stop_result": {"name": "중단 시 정지", "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}},
+          "interrupted_stop_attempted_at": {"name": "중단 시 정지 시도 시각(UTC)"},
+          "interrupted_stop_completed_at": {"name": "중단 시 정지 처리 시각(UTC)"},
+          "interrupted_stop_target_result": {
+            "name": "중단 시 정지 · 정지 보조 목표",
+            "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}
+          },
+          "interrupted_stop_target_attempted_at": {"name": "중단 시 정지 · 정지 보조 목표 시도 시각(UTC)"},
+          "interrupted_stop_target_completed_at": {"name": "중단 시 정지 · 정지 보조 목표 처리 시각(UTC)"},
+          "interrupted_heartbeat_result": {
+            "name": "중단 시 정지 · 종료 신호",
+            "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}
+          },
+          "interrupted_heartbeat_attempted_at": {"name": "중단 시 정지 · 종료 신호 시도 시각(UTC)"},
+          "interrupted_heartbeat_completed_at": {"name": "중단 시 정지 · 종료 신호 처리 시각(UTC)"},
+          "arrival_stop_result": {"name": "도착 시 정지", "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}},
+          "arrival_stop_attempted_at": {"name": "도착 시 정지 시도 시각(UTC)"},
+          "arrival_stop_completed_at": {"name": "도착 시 정지 처리 시각(UTC)"},
+          "arrival_stop_target_result": {
+            "name": "도착 시 정지 · 정지 보조 목표",
+            "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}
+          },
+          "arrival_stop_target_attempted_at": {"name": "도착 시 정지 · 정지 보조 목표 시도 시각(UTC)"},
+          "arrival_stop_target_completed_at": {"name": "도착 시 정지 · 정지 보조 목표 처리 시각(UTC)"},
+          "arrival_heartbeat_result": {
+            "name": "도착 시 정지 · 종료 신호",
+            "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}
+          },
+          "arrival_heartbeat_attempted_at": {"name": "도착 시 정지 · 종료 신호 시도 시각(UTC)"},
+          "arrival_heartbeat_completed_at": {"name": "도착 시 정지 · 종료 신호 처리 시각(UTC)"},
+          "timeout_stop_result": {
+            "name": "시간 초과 시 정지",
+            "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}
+          },
+          "timeout_stop_attempted_at": {"name": "시간 초과 시 정지 시도 시각(UTC)"},
+          "timeout_stop_completed_at": {"name": "시간 초과 시 정지 처리 시각(UTC)"},
+          "timeout_stop_target_result": {
+            "name": "시간 초과 시 정지 · 정지 보조 목표",
+            "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}
+          },
+          "timeout_stop_target_attempted_at": {"name": "시간 초과 시 정지 · 정지 보조 목표 시도 시각(UTC)"},
+          "timeout_stop_target_completed_at": {"name": "시간 초과 시 정지 · 정지 보조 목표 처리 시각(UTC)"},
+          "timeout_heartbeat_result": {
+            "name": "시간 초과 시 정지 · 종료 신호",
+            "state": {"sent": "전송됨", "not_attempted": "미시도", "failed": "쓰기 실패", "cancelled": "쓰기 취소"}
+          },
+          "timeout_heartbeat_attempted_at": {"name": "시간 초과 시 정지 · 종료 신호 시도 시각(UTC)"},
+          "timeout_heartbeat_completed_at": {"name": "시간 초과 시 정지 · 종료 신호 처리 시각(UTC)"}
+        }
+      }
+    },
     "sensor": {
+      "current_error": {
+        "name": "현재 오류",
+        "state": {"no_error": "오류 없음"},
+        "state_attributes": {
+          "meaning": {
+            "name": "오류 설명",
+            "state": {
+              "position_unknown": "위치 미확인",
+              "overload_up": "상승 중 과부하",
+              "overload_down": "하강 중 과부하",
+              "internal_communication": "내부 통신 충돌",
+              "anti_collision_channel_1": "1번 채널 충돌 방지 작동",
+              "anti_collision_channel_2": "2번 채널 충돌 방지 작동",
+              "anti_collision_channel_3": "3번 채널 충돌 방지 작동",
+              "anti_collision_channel_4": "4번 채널 충돌 방지 작동",
+              "unknown": "설명 미확인"
+            }
+          },
+          "reception": {"name": "오류 수신", "state": {"pending": "준비 중", "receiving": "수신 중", "unsupported": "미지원", "failed": "수신 실패"}},
+          "interpretation": {"name": "신호 해석", "state": {"unknown": "미확인", "unparsed": "미해석", "confirmed": "확인됨"}},
+          "dropped_events": {"name": "시작 중 기록 누락"}
+        }
+      },
       "height": { "name": "높이" },
       "speed": { "name": "속도" },
       "motor_direction": { "name": "모터 방향" },

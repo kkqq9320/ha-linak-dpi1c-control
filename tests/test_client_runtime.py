@@ -87,6 +87,7 @@ def _install_home_assistant_stubs() -> None:
     class Platform(StrEnum):
         BINARY_SENSOR = "binary_sensor"
         BUTTON = "button"
+        EVENT = "event"
         NUMBER = "number"
         SELECT = "select"
         SENSOR = "sensor"
@@ -2777,7 +2778,7 @@ def _patched_entry_setup(coordinator_class):
     )
 
     with (
-        patch.object(client_module, "LinakDpi1cClient", Mock(return_value=object())),
+        patch.object(client_module, "LinakDpi1cClient", Mock()),
         patch.dict(
             sys.modules,
             {"custom_components.linak_dpi1c.coordinator": fake_coordinator_module},
@@ -2797,6 +2798,24 @@ class IntegrationSetupRuntimeTest(unittest.IsolatedAsyncioTestCase):
             + connection_timeout
             + first_reads_margin,
         )
+
+    async def test_diagnostics_ready_after_all_platforms(self):
+        class FakeCoordinator:
+            def __init__(self, hass, entry, client):
+                self.client = client
+
+            async def async_config_entry_first_refresh(self):
+                pass
+
+        async def forward(entry, platforms):
+            self.assertIn("event", platforms)
+            entry.runtime_data.client.observations.mark_ready.assert_not_called()
+
+        with _patched_entry_setup(FakeCoordinator) as (hass, entry, forward_setups):
+            forward_setups.side_effect = forward
+            self.assertTrue(await integration_module.async_setup_entry(hass, entry))
+            forward_setups.assert_awaited_once()
+            entry.runtime_data.client.observations.mark_ready.assert_called_once_with()
 
     async def test_first_refresh_failure_passes_entry_and_skips_platforms(self) -> None:
         constructed_with_entry = None
@@ -2850,7 +2869,7 @@ class IntegrationSetupRuntimeTest(unittest.IsolatedAsyncioTestCase):
         forward_setups.assert_not_awaited()
 
 
-def _import_platform(platform: str) -> ModuleType:
+def _import_platform(platform: str, extra_surface=None) -> ModuleType:
     from dataclasses import dataclass
 
     @dataclass(frozen=True, kw_only=True)
@@ -2860,6 +2879,10 @@ def _import_platform(platform: str) -> ModuleType:
         name: str | None = None
         icon: str | None = None
         entity_category: str | None = None
+        event_types: list[str] | None = None
+        native_unit_of_measurement: str | None = None
+        suggested_display_precision: int | None = None
+        state_class: str | None = None
 
     class CoordinatorEntity:
         def __class_getitem__(cls, _item):
@@ -2868,7 +2891,20 @@ def _import_platform(platform: str) -> ModuleType:
         def __init__(self, coordinator) -> None:
             self.coordinator = coordinator
 
+        @property
+        def available(self):
+            return self.coordinator.last_update_success
+
+        async def async_added_to_hass(self):
+            pass
+
     surface = {
+        "homeassistant.components.sensor": {
+            "SensorEntity": type("SensorEntity", (), {}),
+            "SensorEntityDescription": Description,
+            "SensorStateClass": SimpleNamespace(MEASUREMENT="measurement"),
+        },
+        "homeassistant.components.event": {"EventEntityDescription": Description},
         "homeassistant.components.select": {
             "SelectEntity": type("SelectEntity", (), {}),
             "SelectEntityDescription": Description,
@@ -2886,6 +2922,8 @@ def _import_platform(platform: str) -> ModuleType:
             "AddConfigEntryEntitiesCallback": object,
         },
     }
+    for name, members in (extra_surface or {}).items():
+        surface.setdefault(name, {}).update(members)
     modules = {name: ModuleType(name) for name in surface}
     for name, members in surface.items():
         modules[name].__dict__.update(members)
@@ -2895,7 +2933,13 @@ def _import_platform(platform: str) -> ModuleType:
         patch.object(
             sys.modules["homeassistant.const"],
             "EntityCategory",
-            SimpleNamespace(CONFIG="config"),
+            SimpleNamespace(CONFIG="config", DIAGNOSTIC="diagnostic"),
+            create=True,
+        ),
+        patch.object(
+            sys.modules["homeassistant.const"],
+            "UnitOfLength",
+            SimpleNamespace(CENTIMETERS="cm"),
             create=True,
         ),
         patch.object(

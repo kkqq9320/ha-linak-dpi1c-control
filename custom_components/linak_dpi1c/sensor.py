@@ -9,13 +9,22 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfLength
+from homeassistant.const import EntityCategory, UnitOfLength
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .client import LinakDpi1cData
 from .coordinator import LinakDpi1cCoordinator
 from .entity import LinakDpi1cEntity
+from .protocol import error_meaning
+
+CURRENT_ERROR = SensorEntityDescription(
+    key="current_error",
+    translation_key="current_error",
+    name="Current error",
+    entity_category=EntityCategory.DIAGNOSTIC,
+    icon="mdi:alert-circle-outline",
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -73,7 +82,10 @@ async def async_setup_entry(
 ) -> None:
     coordinator: LinakDpi1cCoordinator = entry.runtime_data
     async_add_entities(
-        LinakDpi1cSensor(coordinator, description) for description in SENSORS
+        [
+            *(LinakDpi1cSensor(coordinator, description) for description in SENSORS),
+            LinakCurrentError(coordinator, CURRENT_ERROR),
+        ]
     )
 
 
@@ -83,3 +95,31 @@ class LinakDpi1cSensor(LinakDpi1cEntity, SensorEntity):
     @property
     def native_value(self) -> float | str | None:
         return self.entity_description.value_fn(self.coordinator.data)
+
+
+class LinakCurrentError(LinakDpi1cEntity, SensorEntity):
+    """Show only errors confirmed on the current connection."""
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.coordinator.client.observations.subscribe(
+                "current_error", lambda _: self.async_write_ha_state()
+            )
+        )
+
+    @property
+    def native_value(self) -> str | None:
+        return self.coordinator.client.observations.current_error
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str | bool]:
+        obs = self.coordinator.client.observations
+        attributes = {
+            "reception": obs.reception,
+            "interpretation": obs.interpretation,
+            "dropped_events": obs.dropped_events,
+        }
+        if obs.current_error and obs.current_error != "no_error":
+            attributes["meaning"] = error_meaning(obs.current_error)
+        return attributes

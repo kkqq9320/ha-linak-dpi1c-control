@@ -24,6 +24,7 @@ EXPECTED_KOREAN_ENTITY_TYPES = (
     "Button (Preset)",
     "Button (Configuration)",
     "Sensor",
+    "Event",
     "Switch",
     "Select",
     "Text",
