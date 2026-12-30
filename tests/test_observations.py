@@ -33,6 +33,42 @@ class ObservationsTest(unittest.TestCase):
             now_ms=lambda: self.ms, utcnow=lambda: self.utc, **kwargs
         )
 
+    def test_receipt_startup_is_independent_and_delivered_once(self):
+        desk, other = self.desk(), self.desk()
+        signals, second = [], []
+        desk.subscribe("unparsed_signal", signals.append)
+        desk.error(b"x", "read")
+        for value in range(33):
+            desk.record_receipt(self.utc, "preset", preset_slot=value % 4 + 1)
+        other.record_receipt(self.utc, "calibration", height_base_cm=65)
+        self.assertFalse(desk.dropped_events)
+        self.assertFalse(signals)
+        removed = []
+        desk.subscribe("bluetooth_receipt", removed.append)()
+        unsubscribe = desk.subscribe("bluetooth_receipt", self.events.append)
+        other.subscribe("bluetooth_receipt", second.append)
+        self.utc += timedelta(minutes=1)
+        desk.mark_ready()
+        desk.mark_ready()
+        other.mark_ready()
+        self.assertFalse(removed)
+        self.assertEqual([e.attributes["hex_value"] for e in signals], ["78"])
+        self.assertEqual(
+            [e.attributes["sequence"] for e in self.events], list(range(2, 34))
+        )
+        self.assertEqual(self.events[0].observed_at, self.utc - timedelta(minutes=1))
+        self.assertEqual(self.events[0].attributes["startup_dropped"], 1)
+        self.assertEqual(second[0].attributes["sequence"], 1)
+        self.assertNotIn("startup_dropped", second[0].attributes)
+        unsubscribe()
+        desk.record_receipt(self.utc, "preset", preset_slot=1)
+        desk.subscribe("bluetooth_receipt", self.events.append)
+        desk.mark_ready()
+        self.assertEqual(len(self.events), 32)
+        desk.record_receipt(self.utc, "preset", preset_slot=2)
+        self.assertEqual(self.events[-1].attributes["sequence"], 35)
+        self.assertNotIn("startup_dropped", self.events[-1].attributes)
+
     def test_verified_only(self):
         self.assertEqual(ERROR_CHAR_UUID, "99fa0003-338a-1024-8a49-009c0215f78a")
         desk = self.desk()

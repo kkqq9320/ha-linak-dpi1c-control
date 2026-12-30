@@ -3,7 +3,7 @@ import importlib
 import sys
 import unittest
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -236,6 +236,330 @@ class DeskDiagnosticsRuntimeTest(unittest.IsolatedAsyncioTestCase):
         )
         obs.subscribe("suspected_rollback", self.rollbacks.append)
         obs.mark_ready()
+
+    def _receipts(self):
+        events = []
+        self.client.observations.subscribe("bluetooth_receipt", events.append)
+        self._listen()
+        return events
+
+    async def test_receipt_read_order(self):
+        events = self._receipts()
+        at = datetime(2025, 1, 1, microsecond=123456, tzinfo=UTC)
+        self.client.observations.utcnow = lambda: at
+        ble = self.ble
+        await self.client.async_refresh()
+        notify = ble.callbacks[protocol_module.STATUS_CHAR_UUID]
+        duplicate = _status(1800, 1)
+        notify(None, duplicate)
+        notify(None, duplicate)
+        duplicate.clear()
+        expected = [
+            ("refresh", "applied", _status(2000, 0), at),
+            ("notification", "applied", _status(1800, 1), at),
+            ("notification", "applied", _status(1800, 1), at),
+        ]
+        data = self.client.data
+        for source, read in (
+            ("refresh", self.client.async_refresh),
+            ("resync", self.client._async_resync_status),
+        ):
+            for incoming in (None, _status(2200, -1), bytearray([255])):
+                with self.subTest(source=source, incoming=incoming):
+                    reply = _status(2100, 1)
+
+                    async def during_read(incoming=incoming, reply=reply):
+                        nonlocal at
+                        at += timedelta(seconds=1)
+                        if incoming is not None:
+                            notify(None, incoming)
+                            outcome = "applied" if len(incoming) == 4 else "invalid"
+                            expected.append(("notification", outcome, incoming, at))
+                        at += timedelta(microseconds=1)
+                        return reply
+
+                    ble.status_read.side_effect = during_read
+                    await read()
+                    newer = incoming is not None and len(incoming) == 4
+                    outcome = "superseded" if newer else "applied"
+                    expected.append((source, outcome, reply.copy(), at))
+                    reply.clear()
+                    self.assertEqual(data.height_cm, 82 if newer else 81)
+                    self.assertEqual(
+                        data.speed,
+                        (-1 if newer else 1) * protocol_module.SPEED_SCALE_MM_S,
+                    )
+        ble.status_read.side_effect = TimeoutError
+        with self.assertRaisesRegex(client_module.LinakDpi1cError, "Failed to read"):
+            await self.client.async_refresh()
+        await self.client._async_resync_status()
+        self.assertEqual(len(events), len(expected))
+        for i, (event, (source, result, packet, observed)) in enumerate(
+            zip(events, expected), 1
+        ):
+            self.assertEqual((event.event_type, event.observed_at), (source, observed))
+            self.assertEqual(
+                event.attributes,
+                {
+                    "sequence": i,
+                    "connection": 1,
+                    "height_base_cm": 60.0,
+                    "length": len(packet),
+                    "hex_value": packet.hex().upper(),
+                    "result": result,
+                },
+            )
+
+    async def test_receipt_read_order_move_waits_and_active_move_skips(self):
+        events = self._receipts()
+        await self.client.async_refresh()
+        self.ble.status(2000, 1)
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def delayed():
+            started.set()
+            await resume.wait()
+            return _status(2100, 1)
+
+        self.ble.status_read.side_effect = delayed
+        read = asyncio.create_task(self.client._async_resync_status())
+        await asyncio.wait_for(started.wait(), 1)
+        move = asyncio.create_task(self.client.async_move_to_height(90))
+        await asyncio.sleep(0)
+        self.assertFalse(move.done())
+        self.assertIsNone(self.client._move_task)
+        resume.set()
+        await asyncio.gather(read, move)
+        self.assertEqual(self.client.data.height_cm, 81)
+        self.assertIsNotNone(self.client._move_task)
+        await self.client._async_cancel_move_task()
+
+        async def moving():
+            self.client._move_task = asyncio.create_task(asyncio.sleep(10))
+            return bytearray([255])
+
+        self.ble.status_read.side_effect = moving
+        with self.assertNoLogs(client_module.__name__, level="WARNING"):
+            await self.client._async_resync_status()
+        self.assertEqual(self.client.data.height_cm, 81)
+        self.assertEqual(self.client.data.speed, protocol_module.SPEED_SCALE_MM_S)
+        self.assertEqual(
+            [
+                (e.event_type, e.attributes["result"], e.attributes["hex_value"])
+                for e in events[-2:]
+            ],
+            [("resync", "applied", "34081000"), ("resync", "moving", "FF")],
+        )
+
+    async def test_receipt_read_order_after_disconnect(self):
+        events = self._receipts()
+        ble = self.ble
+
+        async def late():
+            self.connect.await_args.kwargs["disconnected_callback"](ble)
+            return _status(2300, -1)
+
+        for refresh, fail_write, writes in (
+            (False, False, 0),
+            (True, False, 8),
+            (True, True, 1),
+        ):
+            ble.status_read.side_effect = None
+            await self.client.async_refresh()
+            ble.status(1900, 1)
+            count = len(events)
+            ble.status_read.side_effect = late
+            ble.write_gatt_char.reset_mock()
+            if fail_write:
+                ble.write_gatt_char.side_effect = client_module.BleakError()
+                with self.assertRaisesRegex(
+                    client_module.LinakDpi1cError, "Failed to write"
+                ):
+                    await self.client.async_refresh()
+            elif refresh:
+                await self.client.async_refresh()
+            else:
+                await self.client._async_resync_status()
+            self.assertFalse(self.client.data.connected)
+            self.assertEqual(self.client.data.height_cm, 83)
+            self.assertEqual(self.client.data.speed, -protocol_module.SPEED_SCALE_MM_S)
+            self.assertEqual(ble.write_gatt_char.await_count, writes)
+            self.assertEqual(len(events), count)
+        self.assertEqual(
+            [e.attributes["connection"] for e in events], [1, 1, 2, 2, 3, 3]
+        )
+
+    async def test_receipt_config_filter(self):
+        events = self._receipts()
+        await self.client.async_refresh()
+        config = self.ble.callbacks[protocol_module.CONFIG_CHAR_UUID]
+        data = self.client.data
+        with self.assertLogs(client_module.__name__, level="WARNING") as logs:
+            for packet in (
+                b"\x01\x05ALPHA",
+                bytes.fromhex("010401010A8F"),
+                bytes([1, 11, 1]) + bytes(10),
+                bytes.fromhex("0105FF00001200"),
+                bytes.fromhex("010301FFFF"),
+                bytes.fromhex("0105030000D007"),
+            ):
+                config(None, bytearray(packet))
+        self.assertEqual(len(logs.output), 1)
+        self.assertEqual(data.name, "ALPHA")
+        self.assertEqual(data.preset_heights[3], 80)
+        self.assertEqual(data.height_cm, 80)
+        config(None, bytearray.fromhex("0103016419"))
+        self.assertEqual(data.height_cm, 85)
+        self.assertEqual(data.preset_heights[3], 85)
+        self.ble.status(2100, 0)
+        config(None, bytearray.fromhex("0103010100"))
+        self.assertIsNone(data.preset_heights[1])
+        self.assertEqual(data.height_cm, 86)
+        await self.client.async_save_preset(0)
+        await self.client.async_set_measured_height(87)
+        await self.client.async_apply_measured_height()
+        self.assertEqual(data.height_base_cm, 66)
+        self.assertEqual(
+            [e.event_type for e in events],
+            [
+                "refresh",
+                "preset",
+                "calibration",
+                "notification",
+                "preset",
+            ],
+        )
+        self.assertEqual(events[0].attributes["height_base_cm"], 60)
+        self.assertEqual(events[3].attributes["height_base_cm"], 65)
+        self.assertEqual(events[3].attributes["hex_value"], "34080000")
+        for index, fields in (
+            (1, {"preset_slot": 4}),
+            (2, {"height_base_cm": 65}),
+            (4, {"preset_slot": 2}),
+        ):
+            self.assertEqual(
+                events[index].attributes,
+                {"sequence": index + 1, "connection": 1, **fields},
+            )
+
+    async def test_receipt_failures_payloads(self):
+        events = self._receipts()
+        await self.client.async_refresh()
+        notify = self.ble.callbacks[protocol_module.STATUS_CHAR_UUID]
+        packets = [
+            b"",
+            b"a",
+            b"ab",
+            b"abc",
+            bytes.fromhex("FFFF0000"),
+            _status(6600, 0),
+            _status(2001, 1) + b"extra",
+            _status(2002, 1) + bytes(508),
+            _status(2003, 1) + bytes(509),
+        ]
+        with self.assertLogs(client_module.__name__, level="WARNING") as logs:
+            for packet in packets:
+                notify(None, bytearray(packet))
+            self.ble.status_read.return_value = bytearray.fromhex("DEAD")
+            with self.assertRaisesRegex(
+                client_module.LinakDpi1cError, "invalid status"
+            ):
+                await self.client.async_refresh()
+            await self.client._async_resync_status()
+        self.assertEqual(len(logs.output), 1)
+        self.assertNotIn("DEAD", str(logs.output))
+        self.assertAlmostEqual(self.client.data.height_cm, 80.03)
+        self.assertEqual(self.client.data.speed, protocol_module.SPEED_SCALE_MM_S)
+        self.assertEqual(
+            [e.event_type for e in events[1:]],
+            ["notification"] * 9 + ["refresh", "resync"],
+        )
+        self.assertEqual(
+            [e.attributes["result"] for e in events[1:]],
+            ["invalid"] * 4
+            + ["applied", "invalid"]
+            + ["applied"] * 3
+            + ["invalid"] * 2,
+        )
+        for e, packet in zip(
+            events[1:], packets + [bytes.fromhex("DEAD")] * 2, strict=True
+        ):
+            self.assertEqual(e.attributes["length"], len(packet))
+            if len(packet) > 512:
+                self.assertTrue(e.attributes["omitted"])
+                self.assertNotIn("hex_value", e.attributes)
+            else:
+                self.assertEqual(e.attributes["hex_value"], packet.hex().upper())
+                self.assertNotIn("omitted", e.attributes)
+
+    async def test_receipt_failures_do_not_change_control(self):
+        obs = self.client.observations
+        broken = Mock(side_effect=RuntimeError("DEADBEEF"))
+        obs.subscribe("bluetooth_receipt", broken)
+        events = self._receipts()
+        with self.assertLogs("custom_components.linak_dpi1c", level="WARNING") as logs:
+            await self.client.async_refresh()
+            await asyncio.sleep(0)
+            with patch.object(obs, "utcnow", broken):
+                self.ble.status(2010, 1)
+                self.assertAlmostEqual(self.client.data.height_cm, 80.1)
+            with patch("custom_components.linak_dpi1c.observations.DeskEvent", broken):
+                self.ble.status(2200, 1)
+                self.assertEqual(self.client.data.height_cm, 82)
+            self.ble.status(2150, -1)
+            self.ble.status(1800, 0)
+            with patch.object(obs, "emit", broken):
+                self.ble.status_read.return_value = bytearray.fromhex("DEAD")
+                with self.assertRaisesRegex(
+                    client_module.LinakDpi1cError, "invalid status"
+                ):
+                    await self.client.async_refresh()
+                self.ble.callbacks[protocol_module.CONFIG_CHAR_UUID](
+                    None, bytearray.fromhex("010301D417")
+                )
+            self.ble.write_gatt_char.reset_mock()
+            await self.client.async_stop()
+        self.assertEqual(len(logs.output), 1)
+        self.assertNotIn("DEADBEEF", str(logs.output))
+        self.assertEqual(len(self.rollbacks), 1)
+        self.assertEqual(self.client.data.height_cm, 79)
+        self.assertEqual(len(events), 3)
+        self.assertEqual(
+            [call.args for call in self.ble.write_gatt_char.await_args_list],
+            [
+                (protocol_module.CTRL_CHAR_UUID, protocol_module.command_stop()),
+                (
+                    protocol_module.MOVE_CHAR_UUID,
+                    protocol_module.command_target_height(79, 61),
+                ),
+                (protocol_module.MOVE_CHAR_UUID, protocol_module.command_heartbeat()),
+            ],
+        )
+
+    async def test_receipt_startup_reused_transport(self):
+        events = self._receipts()
+        await self.client.async_refresh()
+        stale = self.ble.callbacks.copy()
+        await self.client.async_release_connection()
+        await self.client.async_resume_connection()
+        stale[protocol_module.STATUS_CHAR_UUID](None, _status(1234, 1))
+        stale[protocol_module.CONFIG_CHAR_UUID](None, bytearray.fromhex("0103016419"))
+        self.ble.status(2010, 0)
+        self.assertEqual([e.attributes["connection"] for e in events], [1, 2, 2])
+        self.assertEqual([e.attributes["sequence"] for e in events], [1, 2, 3])
+        self.assertEqual(self.client.data.height_base_cm, 60)
+
+        async def replaced_during_read():
+            self.connect.await_args.kwargs["disconnected_callback"](self.ble)
+            await self.client._async_client(refreshing=True)
+            return _status(2300, 0)
+
+        self.ble.status_read.side_effect = replaced_during_read
+        await self.client.async_refresh()
+        self.assertEqual(self.client.data.height_cm, 83)
+        self.ble.status(2000, 0)
+        self.assertEqual([e.attributes["connection"] for e in events], [1, 2, 2, 3])
+        self.assertEqual(events[-1].attributes["hex_value"], "D0070000")
 
     async def test_optional_feed_lifetime(self):
         ble = self.ble

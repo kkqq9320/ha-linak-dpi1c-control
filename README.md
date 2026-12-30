@@ -101,7 +101,7 @@ below.
 | Movement buttons | **Move up**, **Move down**, and **Move stop** |
 | Preset buttons | Move to **Preset 1–4**; save the current height to preset 1–4; delete preset 1–4 |
 | Configuration buttons | **Apply measured height** and **Disconnect** |
-| Sensors | Current **Height**, **Speed** (mm/s), **Motor direction**, stored heights for presets 1–4, and diagnostic **Current error** |
+| Sensors | Current **Height**, **Speed** (mm/s), **Motor direction**, stored heights for presets 1–4, and diagnostic **Current error** and **Bluetooth receipt** |
 | Events | **Last error**, **Unparsed signal**, **Suspected anti-collision reversal**, and **HA motion command** |
 | Switches | **Bluetooth connection**, **Key lock**, and **One-touch drive** |
 | Selects | **Keylock mode** and **Keylock timeout** (3, 6, or 10 seconds) |
@@ -155,17 +155,53 @@ including any internal stops. Filters or an unavailable Activity service can
 hide summaries. Startup overflow, disconnects, restarts or recording failures
 can leave gaps. Missing records do not rule out a command.
 
-**History** may omit past attributes. For a detailed comparison, use the
-[history API](https://developers.home-assistant.io/docs/api/rest/#get-apihistoryperiodtimestamp)
-with the desk's entity IDs, time range and full attributes. Match the UTC
-observation times to height, speed and connection changes. Event states show
-publication times. HA can restore the last events across restarts.
+### Reading Bluetooth receipts
 
-**Unparsed signal** can contain identifying data. HA stores 1–8 bytes as hexadecimal or
-only the length for larger signals.
-Anyone with access to history or backups may see it. The integration omits
-raw signals from its logs and Activity summaries. HA Core or Bluetooth debug
-logs may include attributes or traffic. Redact sensitive data before sharing.
+**Bluetooth receipt** is enabled by default. Its state counts incoming records
+from 1 for each desk, including repeats. `connection` counts Bluetooth sessions.
+A reconnect changes the connection number and keeps the sequence going. After
+a restart or integration reload, read the new sequence separately. The sensor
+keeps its last reading while offline and starts empty on reload. Recording adds
+no Bluetooth traffic, changes no motion decisions and creates no Activity
+summary or long-term statistics.
+
+| Source (`source`) | What the record contains |
+| --- | --- |
+| `notification`, `refresh`, `resync` | A 0021 status notification, initial or periodic read, or follow-up read after movement updates went quiet. `height_base_cm` is the base at receipt. `length` counts bytes. `hex_value` contains all 0–512 bytes in uppercase hexadecimal. Longer packets have `omitted: true` instead. |
+| `calibration`, `preset` | Only the applied `height_base_cm` or `preset_slot` (1–4, including empty slots) from a 0011 reply. Configuration bytes, names, other settings and outgoing commands are excluded. |
+
+For status reports, `result` shows whether the integration used the packet
+(`applied`) or rejected it (`invalid`). It skips a read if a valid notification
+arrived while waiting (`superseded`) or an HA move was active when the follow-up
+read returned (`moving`). A timeout supplies no packet.
+
+**History** may omit past attributes. Copy the sensor's entity ID from its
+settings. Request all rows with full attributes from the
+[history API](https://contributors.home-assistant.io/core/internals/rest-api/#get-apihistoryperiodtimestamp)
+using URL-encoded ISO 8601 start and end times. Omit `minimal_response` and
+`no_attributes`.
+
+```text
+GET /api/history/period/<start>?filter_entity_id=<entity_id>&end_time=<end>&significant_changes_only=0
+```
+
+Check `attributes.observed_at` before counting the first row. It can carry
+forward a state from before the requested period. This UTC timestamp marks
+receipt by the integration, which can lag the desk. Compare it with height,
+speed and connection changes. Event entities show publication time and HA
+can restore their last events after a restart.
+
+During setup only the latest 32 receipts wait for the sensor. The first
+retained row reports any loss in `startup_dropped`. If the first refresh fails
+before the sensor loads, those receipts can be lost. Disabling the sensor
+leaves a gap with no replay. Recorder exclusions and retention limit history.
+
+**Privacy** — Status bytes and **Unparsed signal** may contain identifying
+data. For the latter, HA stores 1–8 bytes as hexadecimal or only the length
+for larger signals. Anyone with access to states, history or backups may see
+these values. The integration omits raw signals from logs and Activity
+summaries. HA Core or Bluetooth debug logs may include attributes or traffic.
+Redact sensitive data before sharing.
 
 ## Key lock options
 
