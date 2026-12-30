@@ -194,6 +194,7 @@
               "cancelled": "Cancelled",
               "physical_override": "Opposing motion detected",
               "timeout": "Timed out",
+              "target_gap": "Target repetition ended after a delay",
               "communication_failure": "Communication failed",
               "unknown": "Transmission uncertain",
               "disconnected": "Disconnected",

@@ -120,6 +120,14 @@ The desk ignores a new target until it has stood still for a moment. A move
 requested right after **Move stop**, or a new target set during a movement,
 therefore starts about two seconds later.
 
+During a move, Home Assistant repeats the target about every 50 ms. If 200 ms
+or more have passed since the previous target write started, the integration
+ends the repetitions and tries to send a stop over the same connection. It
+cannot recall writes already handed to Bluetooth or prevent the desk from
+coasting. Check that the desk has stopped and the path is clear before sending
+a new move request. The integration never resumes the expired request. A
+separate automation call starts a new request too.
+
 ## Investigating a stop
 
 Open **Settings → Devices & services → LINAK DPI1C**, select the desk and

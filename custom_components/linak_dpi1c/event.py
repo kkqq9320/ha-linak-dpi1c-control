@@ -44,6 +44,7 @@ _REASONS = (
     "cancelled",
     "physical_override",
     "timeout",
+    "target_gap",
     "communication_failure",
     "unknown",
     "disconnected",

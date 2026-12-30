@@ -904,6 +904,24 @@ def _move_payloads(writes):
     ]
 
 
+def _move_request(client, height, **kwargs):
+    target = client_module.Target("height", height)
+    return client_module._Move(
+        client_module.Movement(target, client.data.height_base_cm),
+        client._move_request_generation,
+        **kwargs,
+    )
+
+
+def _active_request(client, height=100):
+    move = _move_request(client, height)
+    move.bind(client._client, client._connection_generation)
+    move.movement.start_target(client_module.monotonic_ns())
+    move.registered.set()
+    client._active_move = move
+    return move
+
+
 class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
     def _client(self):
         client = client_module.LinakDpi1cClient(
@@ -975,11 +993,13 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         return _move_payloads(call.args for call in write.await_args_list)
 
     async def _run_during_restart_delay(self, client, command) -> bool:
-        client._client = SimpleNamespace(is_connected=True, disconnect=AsyncMock())
+        client._client = _fake_ble_client()
+        client._client.write_gatt_char.side_effect = self._route_writes(client)
         controlled_sleep, restart_delay_started, allow_restart = (
             _controlled_restart_sleep()
         )
         spawned_move_tasks = self._record_dormant_move_tasks(client)
+        _active_request(client)
         client._move_task = asyncio.create_task(asyncio.Event().wait())
         spawned_move_tasks.append(client._move_task)
 
@@ -1363,7 +1383,6 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
     @patch.object(client_module, "MOVE_SETTLE_DELAY", 0.0)
     async def test_move_to_preset_waits_for_overwrite_of_same_slot(self) -> None:
         client = self._client()
-        client._status_callback(None, bytearray.fromhex("94110000"))
         client.data.preset_raw_heights[0] = 1000
         write_started = asyncio.Event()
         release_write = asyncio.Event()
@@ -1375,7 +1394,8 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         write = AsyncMock(side_effect=write_gatt_char)
         client._client = SimpleNamespace(is_connected=True, write_gatt_char=write)
-        del client._write_ctrl
+        client._status_callback(None, bytearray.fromhex("94110000"))
+        del client._write_ctrl, client._write_move
         self.addAsyncCleanup(client._async_cancel_move_task)
         save = asyncio.create_task(client.async_save_preset(0))
         await asyncio.wait_for(write_started.wait(), timeout=0.2)
@@ -1390,6 +1410,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             [
                 (client_module.CONFIG_CHAR_UUID, bytes.fromhex("7f99800001019411")),
                 (client_module.CTRL_CHAR_UUID, bytes.fromhex("ff00")),
+                (client_module.MOVE_CHAR_UUID, bytes.fromhex("0180")),
             ],
         )
 
@@ -1457,11 +1478,13 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         ble_client = _fake_ble_client()
         client._client = ble_client
         real_sleep = asyncio.sleep
+        ble_client.write_gatt_char.side_effect = self._route_writes(client)
+        _active_request(client)
         client._move_task = asyncio.create_task(asyncio.Event().wait())
 
         async def change_to_opposing_motion(delay: float) -> None:
             if delay == 2.0:
-                client.data.speed = -1.0
+                client._status_callback(None, _status(2000, -1))
             await real_sleep(0)
 
         try:
@@ -1488,6 +1511,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             _controlled_restart_sleep()
         )
         spawned_move_tasks = self._record_dormant_move_tasks(client)
+        _active_request(client)
         client._move_task = asyncio.create_task(asyncio.Event().wait())
         spawned_move_tasks.append(client._move_task)
 
@@ -1574,9 +1598,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             "^Failed to write BLE command$",
         ):
             await client._async_write_setup_target(
-                client_module.command_target_height(110.0, client.data.height_base_cm),
-                client._move_request_generation,
-                setup_interrupt,
+                _move_request(client, 110, interrupt=setup_interrupt)
             )
 
         self.assertTrue(client._move_restart_required)
@@ -1599,6 +1621,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 await allow_cleanup.wait()
 
         spawned_move_tasks = self._record_dormant_move_tasks(client)
+        _active_request(client)
         client._move_task = asyncio.create_task(slow_move_cleanup())
         spawned_move_tasks.append(client._move_task)
         await asyncio.sleep(0)
@@ -1844,29 +1867,34 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             client_module.MOVE_CHAR_UUID, bytes.fromhex("e803"), response=False
         )
 
-    async def test_move_waits_past_stall_timeout_for_desk_to_start(self) -> None:
-        client = self._client()
+    def _route_writes(self, client):
+        """Route writes on the original connection to the existing command mocks."""
 
-        def desk_arrives_on_second_write(_payload):
-            if client._write_move.await_count == 2:
-                client.data.height_cm = 99.8
-                client.data.speed = 0.0
+        async def write(uuid, payload, **kwargs):
+            if uuid == client_module.CTRL_CHAR_UUID:
+                await client._write_ctrl(payload)
+            else:
+                self.assertEqual(uuid, client_module.MOVE_CHAR_UUID)
+                await client._write_move(payload)
 
-        client._write_move.side_effect = desk_arrives_on_second_write
-        with (
-            patch.object(client_module, "monotonic", side_effect=[0.0, 0.0, 4.0]),
-            patch.object(client_module.asyncio, "sleep", new=AsyncMock()),
-            self.assertNoLogs(client_module._LOGGER, level="WARNING"),
+        return write
+
+    async def _run_move_loop(self, client, target):
+        if client._client is None:
+            client._client = _fake_ble_client()
+        move = _active_request(client, target)
+        if status := client._movement_status():
+            move.movement.observe(status.raw_height, status.speed)
+        elif client.data.height_cm is not None:
+            raw = protocol_module.cm_to_raw(client.data.height_cm)
+            client._status_callback(None, _status(raw, int(client.data.speed)))
+        with patch.object(
+            client._client, "write_gatt_char", self._route_writes(client), create=True
         ):
-            await client._async_move_loop(100.0)
-
-        client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
-        target = client_module.command_target_height(100.0)
-        self.assertEqual(
-            [call.args[0] for call in client._write_move.await_args_list],
-            [target, target, client_module.command_heartbeat()],
-        )
-        self.assertEqual(client.data.target_height_cm, 99.8)
+            try:
+                await client._async_move_loop(move)
+            finally:
+                client._move_task_done(asyncio.current_task())
 
     async def test_move_that_never_starts_aborts_after_start_timeout(self) -> None:
         client = self._client()
@@ -1876,7 +1904,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             patch.object(client_module.asyncio, "sleep", new=AsyncMock()),
             self.assertLogs(client_module._LOGGER, level="WARNING") as logs,
         ):
-            await client._async_move_loop(100.0)
+            await self._run_move_loop(client, 100.0)
 
         self.assertIn("did not start moving toward 100.0 cm", logs.output[0])
         client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
@@ -1892,7 +1920,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         def desk_starts_on_first_write(_payload):
             if client._write_move.await_count == 1:
-                client.data.height_cm = 81.0
+                client._status_callback(None, _status(2100, 1))
 
         client._write_move.side_effect = desk_starts_on_first_write
         with (
@@ -1900,7 +1928,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             patch.object(client_module.asyncio, "sleep", new=AsyncMock()),
             self.assertLogs(client_module._LOGGER, level="WARNING") as logs,
         ):
-            await client._async_move_loop(100.0)
+            await self._run_move_loop(client, 100.0)
 
         self.assertIn(
             "made no height progress while moving to 100.0 cm", logs.output[0]
@@ -1925,7 +1953,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             patch.object(client_module, "MOVE_START_TIMEOUT", 0),
             self.assertLogs(client_module._LOGGER, level="ERROR") as logs,
         ):
-            client._move_task = asyncio.create_task(client._async_move_loop(100.0))
+            client._move_task = asyncio.create_task(self._run_move_loop(client, 100.0))
             client._handle_status(bytes.fromhex("d0076400"))
             await client._move_task
 
@@ -1956,8 +1984,11 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(client._async_cancel_move_task)
         client._status_callback(None, bytearray.fromhex("d0076400"))
 
-        with self.assertLogs(client_module.__name__, level="WARNING"):
-            await client._async_abort_move("Timed out while moving to %.1f cm", 100.0)
+        with (
+            self.assertLogs(client_module.__name__, level="WARNING"),
+            patch.object(client_module, "MOVE_START_TIMEOUT", 0),
+        ):
+            await self._run_move_loop(client, 100.0)
         await client.async_move_to_height(70.0)
 
         client._client.write_gatt_char.assert_awaited_once_with(
@@ -1974,7 +2005,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         def height_becomes_known_on_first_write(_payload):
             if client._write_move.await_count == 1:
-                client.data.height_cm = 80.0
+                client._status_callback(None, _status(2000, 0))
 
         client._write_move.side_effect = height_becomes_known_on_first_write
         with (
@@ -1982,7 +2013,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             patch.object(client_module.asyncio, "sleep", new=AsyncMock()),
             self.assertLogs(client_module._LOGGER, level="WARNING") as logs,
         ):
-            await client._async_move_loop(100.0)
+            await self._run_move_loop(client, 100.0)
 
         self.assertIn("did not start moving", logs.output[0])
         self.assertNotIn("no height progress", "\n".join(logs.output))
@@ -1996,7 +2027,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             patch.object(client_module.asyncio, "sleep", new=AsyncMock()),
         ):
             with self.assertLogs(client_module._LOGGER, level="WARNING") as logs:
-                await client._async_move_loop(100.0)
+                await self._run_move_loop(client, 100.0)
 
         self.assertIn("Timed out while moving", logs.output[0])
         client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
@@ -2012,7 +2043,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         client._write_move.side_effect = write
-        client._move_task = asyncio.create_task(client._async_move_loop(100.0))
+        client._move_task = asyncio.create_task(self._run_move_loop(client, 100.0))
         await asyncio.wait_for(started.wait(), timeout=5)
         await client._async_cancel_move_task()
         self.assertIsNone(client._status_resync_handle)
@@ -2034,7 +2065,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         client.data.speed = 0.0
         client.data.direction = "up"
 
-        await client._async_move_loop(80.0)
+        await self._run_move_loop(client, 80.0)
 
         client._write_ctrl.assert_awaited_once_with(client_module.command_stop())
         client._write_move.assert_awaited_once_with(client_module.command_heartbeat())
@@ -2053,7 +2084,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 client._status_callback(None, bytearray.fromhex("2c0190ff"))
                 client._status_callback(None, bytearray(lowest + bytes(2)))
 
-                await client._async_move_loop(60.0)
+                await self._run_move_loop(client, 60.0)
 
                 # An arrival writes no target. A timeout would.
                 client._write_move.assert_awaited_once_with(
@@ -2072,7 +2103,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             patch.object(client_module, "monotonic", side_effect=[0.0, 0.0]),
             self.assertLogs(client_module._LOGGER, level="ERROR"),
         ):
-            await client._async_move_loop(100.0)
+            await self._run_move_loop(client, 100.0)
 
         self.assertEqual(client.data.speed, 0.0)
         self.assertFalse(client.data.moving)
@@ -2154,10 +2185,11 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(client._cancel_status_resync)
         self.addAsyncCleanup(client._async_cancel_move_task)
 
-        async def moving_status_during_stop(_payload):
-            client._status_callback(None, bytearray.fromhex("a00f6400"))
+        async def moving_status_during_stop(uuid, payload, **kwargs):
+            if uuid == client_module.CTRL_CHAR_UUID:
+                client._status_callback(None, bytearray.fromhex("a00f6400"))
 
-        client._write_ctrl.side_effect = moving_status_during_stop
+        client._client.write_gatt_char.side_effect = moving_status_during_stop
         with patch.object(client_module, "MOVING_STATUS_RESYNC_DELAY", 0.01):
             await client.async_move_to_height(100.0)
             client._status_callback(None, bytearray.fromhex("a00f0000"))
@@ -2165,7 +2197,14 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(client.data.moving)
             await asyncio.sleep(0.05)
 
-        client._write_ctrl.assert_awaited_once_with(bytes.fromhex("ff00"))
+        self.assertEqual(
+            [call.args for call in client._client.write_gatt_char.await_args_list],
+            [
+                (client_module.MOVE_CHAR_UUID, bytes.fromhex("a00f")),
+                (client_module.CTRL_CHAR_UUID, bytes.fromhex("ff00")),
+                (client_module.MOVE_CHAR_UUID, bytes.fromhex("0180")),
+            ],
+        )
         read.assert_awaited_once_with(client_module.STATUS_CHAR_UUID)
         self.assertFalse(client.data.moving)
 
@@ -3367,7 +3406,7 @@ class LinakDpi1cEntityRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(published[-1:], [is_on])
 
 
-class CommandRuntimeTest(unittest.IsolatedAsyncioTestCase):
+class _CommandTestCase(unittest.IsolatedAsyncioTestCase):
     CTRL = "99fa0002-338a-1024-8a49-009c0215f78a"
     MOVE = "99fa0031-338a-1024-8a49-009c0215f78a"
     STOP = (CTRL, b"\xff\x00")
@@ -3378,7 +3417,7 @@ class CommandRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.client = client_module.LinakDpi1cClient(_FakeHass(), "test", "Desk")
         self.ble = _fake_ble_client()
         self.client._client = self.ble
-        self.client.data.height_cm = 80
+        self.client._status_callback(None, _status(2000, 0))
         self.events = []
         self.client.observations.subscribe("ha_motion_command", self.events.append)
         self.addAsyncCleanup(self.client.async_disconnect)
@@ -3403,6 +3442,8 @@ class CommandRuntimeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(call.kwargs, {"response": False})
         return [call.args for call in writes]
 
+
+class CommandRuntimeTest(_CommandTestCase):
     async def test_command_ownership(self):
         client = self.client
         client.data.preset_raw_heights[3] = 4000
@@ -3412,7 +3453,7 @@ class CommandRuntimeTest(unittest.IsolatedAsyncioTestCase):
             new = asyncio.create_task(client.async_move_to_preset(3))
             await asyncio.sleep(0)
         await asyncio.gather(old, new)
-        client.data.height_cm = 100  # Arrival reported before the loop can stop.
+        client._status_callback(None, _status(4000, 0))  # Before the loop can stop.
         await client.async_move_to_preset(3)
         first, second, third = self.results("replaced", "replaced", "arrived")
         self.assertEqual(first["transmission"], "not_attempted")
@@ -3485,7 +3526,7 @@ class CommandRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_command_wire_parity(self):
         async def arrive(*args, **kwargs):
             if self.ble.write_gatt_char.await_count == 3:
-                self.client.data.height_cm = 100
+                self.client._status_callback(None, _status(4000, 0))
 
         self.ble.write_gatt_char.side_effect = arrive
         await self.client.async_move_to_height(100)
@@ -3585,7 +3626,7 @@ class CommandRuntimeTest(unittest.IsolatedAsyncioTestCase):
         (move,) = self.results("communication_failure")
         self.assertEqual(move["transmission"], "not_attempted")
         self.ble.is_connected = True
-        await self.client._write_arrival_stop()
+        await self.client._async_write_setup_target(_move_request(self.client, 80))
         self.assertEqual(len(self.stages("requested")), 1)
         internal = self.stages("finished")[1]
         self.assertEqual(internal["command_type"], "internal")
@@ -3610,10 +3651,10 @@ class CommandRuntimeTest(unittest.IsolatedAsyncioTestCase):
         async def arrive(*args, **kwargs):
             if args == self.END:
                 raise TimeoutError
-            self.client.data.height_cm = 100
 
         self.ble.write_gatt_char.side_effect = arrive
         await self.client.async_move_to_height(100)
+        self.client._status_callback(None, _status(4000, 0))
         with self.assertRaises(TimeoutError):
             await self.client._move_task
         (move,) = self.results("unknown")
@@ -3644,3 +3685,1445 @@ class CommandRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rollbacks[0].attributes["request_id"], sent["request_id"])
         self.assertEqual(rollbacks[0].attributes["sent_at"], sent["sent_at"])
         self.assertEqual(rollbacks[0].attributes["write_type"], "target")
+
+
+class TargetGapTest(_CommandTestCase):
+    def setUp(self):
+        super().setUp()
+        self.now = 10_000_999_999
+        self.enterContext(
+            patch.object(client_module, "monotonic_ns", lambda: self.now, create=True)
+        )
+        self.enterContext(
+            patch.object(client_module, "monotonic", lambda: self.now / 1e9)
+        )
+        self.yield_once = asyncio.sleep
+        self.enterContext(patch.object(asyncio, "sleep", self.sleep))
+        self.client.observations.now_ms = lambda: 0
+        self.client.observations.mark_ready()
+
+    async def sleep(self, delay):
+        self.now += round(delay * 1e9)
+        await self.yield_once(0)
+
+    def reset_move(self):
+        self.ble.write_gatt_char.reset_mock(side_effect=True)
+        self.events.clear()
+        self.client._client = self.ble
+        self.ble.is_connected = True
+        self.client._status_callback(None, _status(2000, 0))
+
+    def calibrate(self, base):
+        encoded = round(base * 100).to_bytes(2, "little")
+        self.client._config_callback(None, bytearray(b"\x01\x03\x01" + encoded))
+
+    async def test_calibration_during_refresh(self):
+        client = self.client
+        client._connection_generation = object()
+        cases = [
+            ([(3800, 0), 62, (3900, 0)], "arrived"),
+            ([(3800, 0), 62], "arrived"),
+            ([(4000, 0), 62, (3900, 0)], None),
+            ([(4060, 1), 59.70, (4110, 0)], None),
+            ([(3940, -1), 60.30, (3890, 0)], None),
+        ]
+        for first, second, direction, base, last in (
+            (4060, 4090, 1, 59.70, 4110),
+            (3940, 3910, -1, 60.30, 3890),
+        ):
+            for a, b in ((first, second), (second, first)):
+                cases.append(
+                    (
+                        [(a, direction), (b, direction), base, (last, 0)],
+                        "physical_override",
+                    )
+                )
+        for updates, expected in cases:
+            with self.subTest(updates=updates):
+                await self._check_refresh_samples(updates, expected)
+
+    async def _check_refresh_samples(self, updates, expected):
+        client = self.client
+        self.reset_move()
+        self.calibrate(60)
+        client._next_move_at = 0
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def read(uuid):
+            started.set()
+            await resume.wait()
+            return _status(2000, -1)  # Superseded by notifications.
+
+        self.ble.read_gatt_char = AsyncMock(side_effect=read)
+        async with asyncio.timeout(1):
+            refresh = asyncio.create_task(client.async_refresh())
+            await started.wait()
+            request = asyncio.create_task(client.async_move_to_height(100))
+            await self.yield_once(0)
+            for update in updates:
+                if isinstance(update, tuple):
+                    client._status_callback(None, _status(*update))
+                else:
+                    self.calibrate(update)
+            resume.set()
+            await refresh
+            await request
+        control = [w for w in self.wire() if w[0] in (self.MOVE, self.CTRL)]
+        if client._move_task:
+            await client.async_stop()
+        if expected is None:
+            raw = round((100 - client.data.height_base_cm) * 100)
+            self.assertEqual(control, [(self.MOVE, raw.to_bytes(2, "little"))])
+            self.results("cancelled", "stopped")
+        else:
+            arrival = updates == [(3800, 0), 62]
+            self.assertEqual(control, [self.STOP, self.END] if arrival else [])
+            (result,) = self.results(expected)
+            self.assertEqual(result["target_result"], "not_attempted")
+
+    async def test_reconnect_calibration_uses_only_new_status(self):
+        client = self.client
+        client._status_callback(None, _status(3800, 0))
+        self.ble.is_connected = False
+        client._async_ble_device = AsyncMock(return_value=object())
+        replacement = _fake_ble_client()
+
+        async def notify(uuid, callback):
+            if uuid == client_module.CONFIG_CHAR_UUID:
+                callback(None, bytearray.fromhex("0103013818"))  # Base 62 cm.
+
+        replacement.start_notify.side_effect = notify
+        with patch.object(
+            client_module, "establish_connection", return_value=replacement
+        ):
+            await client.async_move_to_height(100)
+        self.assertEqual(
+            [
+                call.args
+                for call in replacement.write_gatt_char.await_args_list
+                if call.args[0] != client_module.CONFIG_CHAR_UUID
+            ],
+            [(self.MOVE, (3800).to_bytes(2, "little"))],
+        )
+        await client.async_stop()
+        self.results("cancelled", "stopped")
+
+    async def test_calibration_override_resumes_status_read(self):
+        client = self.client
+        await client.async_move_to_height(100)
+        task = client._move_task
+        client._status_callback(None, _status(3900, 1))
+        self.calibrate(62)
+        await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual(self.wire(), [self.TARGET])
+        self.results("physical_override")
+        self.assertIsNotNone(client._status_resync_handle)
+
+    async def test_calibration_ignores_stale_and_synthetic_positions(self):
+        client = self.client
+        client._connection_generation = object()
+        client.data.raw_height = None
+        self.calibrate(60)
+        await client.async_move_down()
+        self.assertEqual(self.wire(), [(self.MOVE, bytes(2))])
+        await client.async_stop()
+        self.reset_move()
+        client._status_callback(None, _status(0, 0))
+        await client.async_move_down()
+        self.assertEqual(self.wire(), [self.STOP, self.END])
+        self.results("arrived")
+
+        for source in ("previous", "late_read", "before_stop"):
+            with self.subTest(source=source):
+                self.reset_move()
+                old = client._connection_generation
+                client._status_callback(None, _status(3800, -1))
+                if source == "before_stop":
+                    await client.async_stop()
+                    self.events.clear()
+                    self.ble.write_gatt_char.reset_mock()
+                else:
+                    client._connection_generation = object()
+                async with client._operation_lock:
+                    client._next_move_at = 0
+                    request = asyncio.create_task(client.async_move_to_height(100))
+                    await self.yield_once(0)
+                    if source == "late_read":
+                        client._handle_status_read(
+                            _status(3800, -1),
+                            client._status_notification_count,
+                            "refresh",
+                            self.ble,
+                            old,
+                        )
+                    self.calibrate(62)
+                await request
+                self.assertEqual(self.wire(), [(self.MOVE, b"\xd8\x0e")])
+                await client.async_stop()
+                self.calibrate(60)
+
+    async def test_target_intent_across_calibration(self):
+        for kind, initial, raw in (
+            ("up", 6000, 6500),
+            ("down", 500, 0),
+            ("preset", 2000, 3200),
+            ("preset", 4200, 3200),
+            ("height", 2000, 4000),
+        ):
+            for when in ("before", "during", "between"):
+                with self.subTest(kind=kind, initial=initial, when=when):
+                    await self._check_calibrated_target(kind, initial, raw, when)
+
+    async def _check_calibrated_target(self, kind, initial, raw, when):
+        client = self.client
+        self.reset_move()
+        self.calibrate(60)
+        client._set_preset(0, 3200)
+        client._status_callback(None, _status(initial, 0))
+        client._next_move_at = 0
+        actual = []
+        after = 3800 if kind == "height" else raw
+
+        def change():
+            client._set_preset(0, 1500)
+            self.calibrate(62)
+
+        def write(uuid, payload, **kwargs):
+            if uuid != self.MOVE or payload == self.END[1]:
+                return
+            actual.append(
+                (
+                    int.from_bytes(payload, "little"),
+                    client._commands.current().target_height_cm,
+                )
+            )
+            if len(actual) == 1 and when == "during":
+                change()
+            if len(actual) == 2:
+                client._status_callback(None, _status(after, 0))
+
+        self.ble.write_gatt_char.side_effect = write
+        move = {
+            "up": client.async_move_up,
+            "down": client.async_move_down,
+            "preset": lambda: client.async_move_to_preset(0),
+            "height": lambda: client.async_move_to_height(100),
+        }[kind]
+        async with client._operation_lock:
+            request = asyncio.create_task(move())
+            await self.yield_once(0)
+            if when == "before":
+                change()
+        await request
+        if when == "between":
+            change()
+        shown = client.data.target_height_cm
+        await client._move_task
+        final = (after, 62 + after / 100)
+        first = final if when == "before" else (raw, 60 + raw / 100)
+        self.assertEqual(actual, [first, final])
+        self.assertEqual(shown, final[1])
+        self.assertEqual(self.stages("sent")[0]["target_height_cm"], first[1])
+        (result,) = self.results("arrived")
+        self.assertEqual(result["target_height_cm"], final[1])
+        self.assertEqual(self.wire()[-2:], [self.STOP, self.END])
+
+    async def test_override_uses_unrounded_target_and_exact_boundary(self):
+        client = self.client
+        await client.async_move_to_height(100.04)
+        client._status_callback(None, _status(4051, 1))
+        self.assertTrue(client._is_move_task_active())
+        client._status_callback(None, _status(4054, 1))
+        self.assertFalse(client._is_move_task_active())
+
+    async def test_calibration_after_write_retires_repeats(self):
+        for when in ("first", "repeat", "sleep"):
+            for speed, reason in ((0, "arrived"), (1, "physical_override")):
+                with self.subTest(when=when, speed=speed):
+                    await self._check_repeat_retired(when, speed, reason)
+
+    async def _check_repeat_retired(self, when, speed, reason):
+        client = self.client
+        self.reset_move()
+        self.calibrate(60)
+        client._next_move_at = 0
+
+        def update():
+            client._status_callback(None, _status(3900 if speed else 3800, speed))
+            self.calibrate(62)
+            client._status_callback(None, _status(3500, 0))
+            self.calibrate(60)
+
+        def write(*args, **kwargs):
+            if (
+                args == self.TARGET
+                and when != "sleep"
+                and self.ble.write_gatt_char.await_count
+                == (1 if when == "first" else 2)
+            ):
+                update()
+
+        self.ble.write_gatt_char.side_effect = write
+        await client.async_move_to_height(100)
+        task = client._move_task
+        if when == "sleep":
+            update()
+        if task:
+            await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual(self.wire(), [self.TARGET] * (2 if when == "repeat" else 1))
+        self.results(reason)
+
+    def _use_restart_clock(self):
+        loop = asyncio.get_running_loop()
+        self.client.hass = SimpleNamespace(
+            loop=SimpleNamespace(
+                time=lambda: self.now / 1e9, call_later=loop.call_later
+            ),
+            async_create_task=asyncio.create_task,
+        )
+
+    async def test_first_write_handover(self):
+        self._use_restart_clock()
+        for action in ("replace", "arrived", "stop", "failure", "twice"):
+            with self.subTest(action=action):
+                await self._check_first_handover(action)
+
+    async def _check_first_handover(self, action):
+        client = self.client
+        self.reset_move()
+        client._next_move_at = 0
+        started, resume = asyncio.Event(), asyncio.Event()
+        times = []
+
+        async def write(*args, **kwargs):
+            times.append(self.now)
+            if args == self.TARGET:
+                started.set()
+                await resume.wait()
+            elif args == self.STOP and action == "failure" and len(times) == 2:
+                raise client_module.BleakError()
+
+        self.ble.write_gatt_char.side_effect = write
+        async with asyncio.timeout(1):
+            first = asyncio.create_task(client.async_move_to_height(100))
+            await started.wait()
+            client._status_callback(None, _status(3900, 1))
+            client._status_callback(None, _status(4000, 0))
+            stopped = self.now
+            self.now += 250_000_000
+            if action == "arrived":
+                resume.set()
+                await first
+            if action == "twice":
+                middle = asyncio.create_task(client.async_move_down())
+                await self.yield_once(0)
+            last = asyncio.create_task(
+                client.async_stop() if action == "stop" else client.async_move_up()
+            )
+            await self.yield_once(0)
+            resume.set()
+            if action == "failure":
+                with self.assertRaises(HomeAssistantError):
+                    await first
+            else:
+                await first
+            if action == "twice":
+                await middle
+            await last
+
+        if action == "stop":
+            self.assertEqual(
+                self.wire(),
+                [self.TARGET, self.STOP, self.END, self.STOP, self.TARGET, self.END],
+            )
+            first_result, _ = self.results("replaced", "stopped")
+            self.assertEqual(first_result["interrupted_heartbeat_result"], "sent")
+            return
+        expected = [self.TARGET, self.STOP, self.END, (self.MOVE, b"\x64\x19")]
+        if action == "failure":
+            expected.insert(1, self.STOP)
+        self.assertEqual(self.wire(), expected)
+        if action == "arrived":
+            self.assertEqual(times[1], times[2])
+            self.assertAlmostEqual(times[3] - stopped, 700_000_000, delta=1)
+        else:
+            self.assertEqual(times[-2] - times[-3], 100_000_000)
+            self.assertEqual(times[-1] - times[-2], 2_000_000_000)
+        await client.async_stop()
+        reason = {"arrived": "arrived", "failure": "unknown"}.get(action, "replaced")
+        results = self.results(
+            reason, *(["replaced"] if action == "twice" else []), "cancelled", "stopped"
+        )
+        purpose = "arrival" if action == "arrived" else "interrupted"
+        self.assertEqual(
+            results[0][purpose + "_stop_result"],
+            "failed" if action == "failure" else "sent",
+        )
+        if action == "failure":
+            self.assertEqual(results[-2]["restart_heartbeat_result"], "sent")
+
+    async def test_interrupted_first_write_authority(self):
+        for action in (
+            "before",
+            "after",
+            "between",
+            "session",
+            "disconnect",
+            "release",
+            "manual",
+            "drop_between",
+        ):
+            with self.subTest(action=action):
+                await self._check_interrupted_authority(action)
+
+    async def _check_interrupted_authority(self, action):
+        client = self.client
+        self.reset_move()
+        client._released = False
+        client._next_move_at = 0
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def write(*args, **kwargs):
+            if args == self.TARGET:
+                started.set()
+                await resume.wait()
+            if args == self.STOP:
+                if action == "between":
+                    client._status_callback(None, _status(2100, -1))
+                elif action == "drop_between":
+                    client._connection_generation = object()
+
+        self.ble.write_gatt_char.side_effect = write
+        async with asyncio.timeout(1):
+            first = asyncio.create_task(client.async_move_to_height(100))
+            await started.wait()
+            if action == "before":
+                client._status_callback(None, _status(2100, -1))
+            if action == "session":
+                client._connection_generation = object()
+            other = {
+                "disconnect": client.async_disconnect,
+                "release": client.async_release_connection,
+                "manual": client.async_stop,
+            }.get(action, client.async_move_up)
+            request = asyncio.create_task(other())
+            await self.yield_once(0)
+            if action in ("after", "manual"):
+                client._status_callback(None, _status(2100, -1))
+            self.assertFalse(first.done())
+            resume.set()
+            await first
+            await request
+
+        prefix = [self.TARGET]
+        if action in ("between", "drop_between"):
+            prefix.append(self.STOP)
+        if action in ("session", "drop_between"):
+            prefix.append((self.MOVE, b"\x64\x19"))
+            await client.async_stop()
+            prefix.extend([self.STOP, self.END])
+        if action == "manual":
+            prefix.extend(
+                [self.STOP, (self.MOVE, (2050).to_bytes(2, "little")), self.END]
+            )
+        self.assertEqual(self.wire(), prefix)
+        self.assertFalse(client._move_restart_handshake_required)
+        self.assertFalse(client._move_restart_required)
+        self.assertEqual(len(self.stages("requested")), len(self.stages("finished")))
+        self.assertEqual(self.stages("finished")[0]["target_count"], 1)
+
+    async def test_gap_finalization_ownership(self):
+        self._use_restart_clock()
+        for action in ("queued", "fresh_read", "same_target", "cancel_end"):
+            with self.subTest(action=action):
+                await self._check_gap_handover(action)
+
+    async def _check_gap_handover(self, action):
+        client = self.client
+        self.reset_move()
+        client._next_move_at = 0
+        started, resume = asyncio.Event(), asyncio.Event()
+        control = []
+
+        async def write(*args, **kwargs):
+            if args[0] == client_module.CONFIG_CHAR_UUID:
+                return
+            control.append((self.now, args))
+            if args == self.END and not started.is_set():
+                started.set()
+                await resume.wait()
+
+        self.ble.write_gatt_char.side_effect = write
+        async with asyncio.timeout(1):
+            await client.async_move_to_height(100)
+            old = client._move_task
+            client._status_callback(None, _status(2100, 1))
+            self.now += 200_000_000
+            await started.wait()
+            if action == "queued":
+                save = asyncio.create_task(client.async_save_preset(1))
+                await self.yield_once(0)
+                request = asyncio.create_task(client.async_move_to_height(70))
+                await self.yield_once(0)
+                resume.set()
+                await save
+                await request
+                self.assertEqual(
+                    [wire for _, wire in control],
+                    [self.TARGET, self.STOP, self.END, (self.MOVE, b"\xe8\x03")],
+                )
+                self.assertEqual(control[3][0] - control[2][0], 2_000_000_000)
+                await client.async_stop()
+                expired, new, _ = self.results("target_gap", "cancelled", "stopped")
+                self.assertNotIn("restart_stop_result", new)
+            elif action == "same_target":
+                client._status_callback(None, _status(2123, 0))
+                self.assertEqual(client.data.target_height_cm, 81.2)
+                client._connection_generation = object()
+                await client.async_move_to_height(100)
+                self.assertEqual(client.data.target_height_cm, 100)
+                self.assertEqual(
+                    self.wire(), [self.TARGET, self.STOP, self.END, self.TARGET]
+                )
+                await client.async_stop()
+                expired, _, _ = self.results("target_gap", "cancelled", "stopped")
+            else:
+                if action == "fresh_read":
+                    count = client._status_notification_count
+                    client._handle_status_read(
+                        _status(2120, 1),
+                        count,
+                        "refresh",
+                        self.ble,
+                        client._connection_generation,
+                    )
+                    self.assertEqual(count, client._status_notification_count)
+                    resume.set()
+                else:
+                    old.cancel()
+                await asyncio.gather(old, return_exceptions=True)
+                self.assertIsNone(client.data.target_height_cm)
+                self.assertTrue(client.data.moving)
+                self.assertIsNotNone(client._status_resync_handle)
+                await client.async_move_to_height(70)
+                expired, _ = self.results("target_gap", "physical_override")
+                self.assertEqual(self.wire(), [self.TARGET, self.STOP, self.END])
+            self.assertEqual(expired["timeout_stop_result"], "sent")
+            self.assertEqual(
+                expired["timeout_heartbeat_result"],
+                "sent" if action in ("queued", "fresh_read") else "cancelled",
+            )
+
+    async def test_slow_repeat_expires_at_return(self):
+        times = []
+
+        def write(*args, **kwargs):
+            times.append(self.now)
+            if args == self.TARGET and len(times) == 2:
+                self.now += 200_000_000
+
+        self.ble.write_gatt_char.side_effect = write
+        await self.client.async_move_to_height(100)
+        await self.client._move_task
+        self.assertEqual(self.wire(), [self.TARGET, self.TARGET, self.STOP, self.END])
+        self.assertEqual(times[2] - times[1], 200_000_000)
+        self.assertEqual(times[3] - times[2], 100_000_000)
+        (move,) = self.results("target_gap")
+        self.assertEqual(move["target_count"], 2)
+
+    async def test_slow_first_write_finishes_in_registered_task(self):
+        for action in ("finish", "cancel", "replace", "eager", "direct_cancel"):
+            with self.subTest(action=action):
+                await self._check_slow_first_write(action)
+
+    async def _check_slow_first_write(self, action):
+        client = self.client
+        self.reset_move()
+        client._next_move_at = 0
+        tasks, times = [], []
+        started = asyncio.Event()
+
+        def create_task(coro):
+            task = asyncio.Task(
+                coro, loop=asyncio.get_running_loop(), eager_start=action == "eager"
+            )
+            tasks.append(task)
+            return task
+
+        async def write(*args, **kwargs):
+            times.append(self.now)
+            if args == self.TARGET:
+                self.now += 200_000_000
+            elif args == self.STOP and action == "replace" and not started.is_set():
+                started.set()
+                await asyncio.Event().wait()
+
+        client.hass.async_create_task = create_task
+        self.ble.write_gatt_char.side_effect = write
+        async with asyncio.timeout(1):
+            await client.async_move_to_height(100)
+            self.assertFalse(client._movement_lock.locked())
+            self.assertFalse(client._operation_lock.locked())
+            self.assertEqual(tasks, [client._move_task])
+            self.assertEqual(self.wire(), [self.TARGET])
+            if action == "direct_cancel":
+                tasks[0].cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await tasks[0]
+                self.assertIsNone(client._move_task)
+                self.assertIsNone(client._active_move)
+                self.assertEqual(self.wire(), [self.TARGET])
+                self.results("cancelled")
+                return
+            if action == "cancel":
+                await client.async_stop()
+                self.results("cancelled", "stopped")
+            elif action == "replace":
+                await started.wait()
+                await client.async_move_down()
+                self.assertEqual(
+                    self.wire(),
+                    [
+                        self.TARGET,
+                        self.STOP,
+                        self.STOP,
+                        self.END,
+                        (self.MOVE, bytes(2)),
+                    ],
+                )
+                await client.async_stop()
+                old, _, _ = self.results("target_gap", "cancelled", "stopped")
+                self.assertEqual(old["timeout_stop_result"], "cancelled")
+            else:
+                await tasks[0]
+                self.results("target_gap")
+        self.assertEqual(times[1] - times[0], 200_000_000)
+        if action != "replace":
+            self.assertEqual(self.wire(), [self.TARGET, self.STOP, self.END])
+
+    async def test_move_waits_past_stall_timeout_for_desk_to_start(self):
+        started = self.now
+
+        def arrive(*args, **kwargs):
+            if self.now - started >= 4_000_000_000:
+                self.client._status_callback(None, _status(3980, 0))
+
+        self.ble.write_gatt_char.side_effect = arrive
+        with self.assertNoLogs(client_module._LOGGER, level="WARNING"):
+            await self.client.async_move_to_height(100)
+            await self.client._move_task
+        self.assertEqual(self.wire(), [self.TARGET] * 81 + [self.STOP, self.END])
+        self.results("arrived")
+        self.assertEqual(self.client.data.target_height_cm, 99.8)
+
+    async def test_target_gap_boundary(self):
+        for gap in (199_000_000, 199_999_999, 200_000_000, 201_000_000, 1_250_000_000):
+            with self.subTest(gap=gap):
+                self.reset_move()
+                await self.client.async_move_to_height(100)
+                self.now += gap - 50_000_000  # Scheduling delay before the first sleep.
+                if gap == 1_250_000_000:
+                    for raw, speed in ((2100, 1), (2200, 1), (2190, 0)):
+                        self.client._status_callback(None, _status(raw, speed))
+
+                def arrive(*args, **kwargs):
+                    if args == self.TARGET:
+                        self.client._status_callback(None, _status(4000, 0))
+
+                self.ble.write_gatt_char.side_effect = arrive
+                await self.client._move_task
+                repeats = int(gap < 200_000_000)
+                self.assertEqual(
+                    self.wire(), [self.TARGET] * (1 + repeats) + [self.STOP, self.END]
+                )
+                (result,) = self.results("arrived" if repeats else "target_gap")
+                self.assertEqual(result["target_count"], 1 + repeats)
+                if not repeats:
+                    self.assertEqual(
+                        result["target_attempted_at"],
+                        self.stages("sent")[0]["attempted_at"],
+                    )
+                    self.assertEqual(result["timeout_stop_result"], "sent")
+                    self.assertEqual(result["timeout_heartbeat_result"], "sent")
+                    self.assertEqual(
+                        self.client.data.target_height_cm, self.client.data.height_cm
+                    )
+
+    async def test_target_gap_during_write_preparation(self):
+        await self.client.async_move_to_height(100)
+        utcnow = self.client.observations.utcnow
+
+        def slow_preparation():
+            self.client.observations.utcnow = utcnow
+            self.now += 150_000_000
+            return utcnow()
+
+        self.client.observations.utcnow = slow_preparation
+        await self.client._move_task
+        self.assertEqual(self.wire(), [self.TARGET, self.STOP, self.END])
+        (result,) = self.results("target_gap")
+        self.assertEqual(result["target_count"], 1)
+        self.assertEqual(
+            result["target_attempted_at"], self.stages("sent")[0]["attempted_at"]
+        )
+
+    async def test_target_gap_slow_writes_and_other_limits(self):
+        for index, delay in ((1, 150), (2, 150), (2, 10000), (2, 45000), (3, 3000)):
+            with self.subTest(write=index, delay_ms=delay):
+                self.reset_move()
+
+                def slow(*args, **kwargs):
+                    if args != self.TARGET:
+                        return
+                    count = self.ble.write_gatt_char.await_count
+                    if count == index:
+                        self.now += delay * 1_000_000
+                    if count > index:
+                        self.client._status_callback(None, _status(4000, 0))
+                    elif index == 3 and count == 2:
+                        self.client._status_callback(None, _status(2100, 0))
+
+                self.ble.write_gatt_char.side_effect = slow
+                await self.client.async_move_to_height(100)
+                await self.client._move_task
+                self.assertEqual(
+                    self.wire(), [self.TARGET] * index + [self.STOP, self.END]
+                )
+                (result,) = self.results("target_gap")
+                self.assertEqual(result["target_count"], index)
+
+    async def test_target_gap_independent_desks_and_new_request(self):
+        other = client_module.LinakDpi1cClient(_FakeHass(), "second", "Desk")
+        self.addAsyncCleanup(other.async_disconnect)
+        other._client = _fake_ble_client()
+        other.data.height_cm = 80
+        await self.client.async_move_to_height(100)
+        self.now += 1_250_000_000
+        await self.yield_once(0)
+        await other.async_move_to_height(100)
+        other_task = other._move_task
+        await self.client._move_task
+        await self.yield_once(0)
+        await other.async_stop()
+        await asyncio.gather(other_task, return_exceptions=True)
+        self.assertEqual(self.wire(), [self.TARGET, self.STOP, self.END])
+        self.assertGreaterEqual(
+            [c.args for c in other._client.write_gatt_char.await_args_list].count(
+                self.TARGET
+            ),
+            2,
+        )
+        self.client._move_restart_required = True
+        await self.client.async_move_to_height(100)
+        await self.yield_once(0)
+        await self.yield_once(0)
+        await self.client.async_stop()
+        self.assertEqual(
+            self.wire()[3:], [self.TARGET, self.TARGET, self.STOP, self.END]
+        )
+        self.results("target_gap", "cancelled", "stopped")
+
+    async def test_target_gap_waiting_for_lock(self):
+        for change in ("none", "disconnect", "replace", "session", "arrive"):
+            with self.subTest(change=change):
+                self.reset_move()
+                await self.client.async_move_to_height(100)
+                task = self.client._move_task
+                replacement = _fake_ble_client()
+                async with self.client._operation_lock:
+                    await self.yield_once(0)
+                    await self.yield_once(0)
+                    self.assertFalse(task.done())
+                    self.now += 150_000_000
+                    if change == "disconnect":
+                        self.ble.is_connected = False
+                    if change == "replace":
+                        self.client._client = replacement
+                    if change == "session":
+                        self.client._connection_generation = object()
+                    if change == "arrive":
+                        self.client._status_callback(None, _status(4000, 0))
+                with patch.object(
+                    self.client, "_async_client", wraps=self.client._async_client
+                ) as connect:
+                    await task
+                    connect.assert_not_awaited()
+                replacement.write_gatt_char.assert_not_awaited()
+                self.client._client = self.ble
+                self.ble.is_connected = True
+                expected = {"none": "target_gap", "arrive": "arrived"}.get(
+                    change, "disconnected"
+                )
+                self.results(expected)
+                tail = [] if expected == "disconnected" else [self.STOP, self.END]
+                self.assertEqual(self.wire(), [self.TARGET] + tail)
+
+    async def test_target_gap_queued_handoff(self):
+        for target, gap_ms in ((70, 80), (96, 80), (None, 80), (70, 250), (None, 250)):
+            with self.subTest(target=target, gap_ms=gap_ms):
+                self.reset_move()
+                saving = asyncio.Event()
+                release = asyncio.Event()
+                writes = []
+
+                async def record(characteristic, payload, **kwargs):
+                    if characteristic == client_module.CONFIG_CHAR_UUID:
+                        saving.set()
+                        await release.wait()
+                    else:
+                        writes.append((self.now, (characteristic, payload)))
+
+                self.ble.write_gatt_char.side_effect = record
+                await self.client.async_move_to_height(90)
+                self.client._status_callback(None, _status(2070, 1))
+                async with asyncio.timeout(1):
+                    save = asyncio.create_task(self.client.async_save_preset(1))
+                    await saving.wait()
+                    # The repeat is queued for the operation lock before the
+                    # new request queues for the movement lock held by save.
+                    await self.yield_once(0)
+                    self.now = writes[0][0] + gap_ms * 1_000_000
+                    request = asyncio.create_task(
+                        self.client.async_stop()
+                        if target is None
+                        else self.client.async_move_to_height(target)
+                    )
+                    await self.yield_once(0)
+                    release.set()
+                    await save
+                    await request
+                    if target is not None:
+                        await self.client.async_stop()
+
+                expected = [(self.MOVE, b"\xb8\x0b"), self.STOP, self.END]
+                if target is not None:
+                    expected += [
+                        (self.MOVE, client_module.command_target_height(target)),
+                        self.STOP,
+                        self.END,
+                    ]
+                self.assertEqual([wire for _, wire in writes], expected)
+                if target is None:
+                    self.results("cancelled", "stopped")
+                else:
+                    self.assertEqual(writes[3][0] - writes[2][0], 2_000_000_000)
+                    self.results("replaced", "cancelled", "stopped")
+
+    async def test_target_gap_queued_handoff_interrupted(self):
+        for action, reasons in (
+            ("cancel", ("cancelled", "cancelled")),
+            ("delete", ("cancelled", "not_sent")),
+            ("panel", ("physical_override", "physical_override")),
+            ("session", ("disconnected", "cancelled", "stopped")),
+        ):
+            with self.subTest(action=action):
+                self.reset_move()
+                client = self.client
+                client._set_preset(0, 3600)
+                await client.async_move_to_height(100)
+                client._status_callback(None, _status(2070, 1))
+                old = client._move_task
+                async with asyncio.timeout(1):
+                    async with client._movement_lock:
+                        request = asyncio.create_task(client.async_move_to_preset(0))
+                        await self.yield_once(0)
+                        await self.yield_once(0)
+                        self.assertFalse(old.done())
+                        # A setting holding the movement lock can still write.
+                        async with client._operation_lock:
+                            if action == "cancel":
+                                request.cancel()
+                            elif action == "delete":
+                                client._set_preset(0, None)
+                            elif action == "panel":
+                                client._status_callback(None, _status(2050, -1))
+                            else:
+                                client._connection_generation = object()
+                        if action == "cancel":
+                            with self.assertRaises(asyncio.CancelledError):
+                                await request
+                            await old
+                    if action == "delete":
+                        with self.assertRaisesRegex(HomeAssistantError, "not loaded"):
+                            await request
+                    elif action != "cancel":
+                        await request
+                    if action == "session":
+                        await client.async_stop()
+                    await asyncio.gather(old, return_exceptions=True)
+                    await self.yield_once(0)  # Run the move's completion callback.
+
+                self.assertIsNone(client._move_task)
+                self.results(*reasons)
+                if action == "session":
+                    self.assertEqual(
+                        self.wire(),
+                        [self.TARGET, (self.MOVE, b"\x10\x0e"), self.STOP, self.END],
+                    )
+                else:
+                    self.assertEqual(self.wire(), [self.TARGET])
+
+    async def test_target_gap_queued_during_expiry_stop(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def pause(*args, **kwargs):
+            if args == self.STOP and not started.is_set():
+                started.set()
+                await release.wait()
+
+        self.ble.write_gatt_char.side_effect = pause
+        await self.client.async_move_to_height(100)
+        self.client._status_callback(None, _status(2070, 1))
+        self.now += 200_000_000
+        async with asyncio.timeout(1):
+            await started.wait()
+            # Save holds the movement lock but needs the expiring move's
+            # operation lock. The replacement must still inherit the move.
+            save = asyncio.create_task(self.client.async_save_preset(1))
+            await self.yield_once(0)
+            request = asyncio.create_task(self.client.async_move_to_height(70))
+            await self.yield_once(0)
+            release.set()
+            await save
+            await request
+            await self.client.async_stop()
+
+        self.assertEqual(
+            [wire for wire in self.wire() if wire[0] != client_module.CONFIG_CHAR_UUID],
+            [
+                self.TARGET,
+                self.STOP,
+                self.STOP,
+                self.END,
+                (self.MOVE, b"\xe8\x03"),
+                self.STOP,
+                self.END,
+            ],
+        )
+        old, new, _ = self.results("target_gap", "cancelled", "stopped")
+        self.assertEqual(old["timeout_stop_result"], "sent")
+        self.assertEqual(old["timeout_heartbeat_result"], "not_attempted")
+        self.assertEqual(new["restart_heartbeat_result"], "sent")
+
+    async def test_target_gap_preemption_before_expiry(self):
+        for action in ("stop", "replace", "panel"):
+            with self.subTest(action=action):
+                self.reset_move()
+                await self.client.async_move_to_height(100)
+                old = self.client._move_task
+                self.now += 200_000_000
+                if action == "stop":
+                    await self.client.async_stop()
+                    self.results("cancelled", "stopped")
+                    self.assertEqual(self.wire(), [self.TARGET, self.STOP, self.END])
+                elif action == "replace":
+                    await self.client.async_move_down()
+                    await self.client.async_stop()
+                    self.results("replaced", "cancelled", "stopped")
+                    self.assertEqual(
+                        self.wire(),
+                        [
+                            self.TARGET,
+                            self.STOP,
+                            self.END,
+                            (self.MOVE, b"\0\0"),
+                            self.STOP,
+                            self.END,
+                        ],
+                    )
+                else:
+                    self.client._status_callback(None, _status(2000, -1))
+                    await asyncio.gather(old, return_exceptions=True)
+                    self.results("physical_override")
+                    self.assertEqual(self.wire(), [self.TARGET])
+                    self.assertTrue(self.client.data.moving)
+
+    async def test_target_gap_preemption_during_stop(self):
+        for part, action in (
+            (self.STOP, "stop"),
+            (self.END, "replace"),
+            (self.STOP, "panel"),
+        ):
+            with self.subTest(part=part, action=action):
+                self.reset_move()
+                started = asyncio.Event()
+
+                async def pause(*args, **kwargs):
+                    if args == part and not started.is_set():
+                        started.set()
+                        await asyncio.Event().wait()
+
+                self.ble.write_gatt_char.side_effect = pause
+                await self.client.async_move_to_height(100)
+                old = self.client._move_task
+                self.now += 200_000_000
+                await asyncio.wait_for(started.wait(), 1)
+                prefix = [self.TARGET, self.STOP] + (
+                    [self.END] if part == self.END else []
+                )
+                if action == "stop":
+                    await self.client.async_stop()
+                    result, _ = self.results("target_gap", "stopped")
+                    self.assertEqual(self.wire(), prefix + [self.STOP, self.END])
+                elif action == "replace":
+                    await self.client.async_move_down()
+                    await self.client.async_stop()
+                    result, _, _ = self.results("target_gap", "cancelled", "stopped")
+                    self.assertEqual(
+                        self.wire(),
+                        prefix
+                        + [
+                            self.STOP,
+                            self.END,
+                            (self.MOVE, b"\0\0"),
+                            self.STOP,
+                            self.END,
+                        ],
+                    )
+                else:
+                    self.client._status_callback(None, _status(2100, -1))
+                    await asyncio.gather(old, return_exceptions=True)
+                    (result,) = self.results("target_gap")
+                    self.assertEqual(self.wire(), prefix)
+                    self.assertTrue(self.client.data.moving)
+                self.assertEqual(result["target_count"], 1)
+                self.assertEqual(result["transmission"], "unknown")
+                self.assertEqual(
+                    result["timeout_stop_result"],
+                    "cancelled" if part == self.STOP else "sent",
+                )
+                self.assertEqual(
+                    result["timeout_heartbeat_result"],
+                    "not_attempted" if part == self.STOP else "cancelled",
+                )
+
+    async def _pause_after_expiry_stop(self):
+        """Hold the expired move between its stop write and heartbeat."""
+        client = self.client
+        published = []
+        client._data_callback = lambda data: published.append(
+            (data.height_cm, data.target_height_cm, data.moving)
+        )
+        paused = asyncio.Event()
+        release = asyncio.Event()
+
+        async def pause(delay):
+            if delay == 0.1:
+                paused.set()
+                await release.wait()
+            else:
+                await self.sleep(delay)
+
+        with patch.object(asyncio, "sleep", pause):
+            await client.async_move_to_height(100)
+            client._status_callback(None, _status(2100, 1))
+            self.now += 200_000_000
+            await asyncio.wait_for(paused.wait(), 1)
+        self.assertEqual(self.wire(), [self.TARGET, self.STOP])
+        return release, published
+
+    async def test_target_gap_stopped_height_during_handoff(self):
+        client = self.client
+        for action in ("stop", "delete", "delete_late_status"):
+            with self.subTest(action=action):
+                self.reset_move()
+                client._set_preset(0, 3400)
+                release, published = await self._pause_after_expiry_stop()
+                old = client._move_task
+                if action != "delete_late_status":
+                    client._status_callback(None, _status(2123, 0))
+
+                async with asyncio.timeout(1):
+                    if action == "stop":
+                        await client.async_stop()
+                    else:
+                        async with client._movement_lock:
+                            request = asyncio.create_task(client.async_move_to_preset(0))
+                            await self.yield_once(0)
+                            client._set_preset(0, None)
+                            release.set()
+                            await self.yield_once(0)
+                            if action == "delete_late_status":
+                                client._status_callback(None, _status(2123, 0))
+                        with self.assertRaisesRegex(HomeAssistantError, "not loaded"):
+                            await request
+                        await old
+                        await self.yield_once(0)  # Run the move's completion callback.
+
+                self.assertEqual(published[-1], (81.23, 81.2, False))
+                self.assertEqual(client.data.target_height_cm, 81.2)
+                tail = [self.STOP, self.END] if action == "stop" else []
+                self.assertEqual(self.wire(), [self.TARGET, self.STOP] + tail)
+                result, _ = self.results(
+                    "target_gap", "stopped" if action == "stop" else "not_sent"
+                )
+                self.assertEqual(result["timeout_stop_result"], "sent")
+                self.assertEqual(result["timeout_heartbeat_result"], "not_attempted")
+                self.assertEqual(result["transmission"], "sent")
+
+    async def test_target_gap_stopped_height_preserves_new_target(self):
+        client = self.client
+        for action in ("replace", "session"):
+            with self.subTest(action=action):
+                self.reset_move()
+                release, published = await self._pause_after_expiry_stop()
+                client._status_callback(None, _status(2123, 0))
+                async with asyncio.timeout(1):
+                    if action == "replace":
+                        await client.async_move_to_height(94)
+                        await client.async_stop()
+                        self.results("target_gap", "cancelled", "stopped")
+                        expected = 94
+                    else:
+                        self.assertEqual(published[-1], (81.23, 81.2, False))
+                        client._connection_generation = object()
+                        before = len(published)
+                        release.set()
+                        await client._move_task
+                        self.results("target_gap")
+                        self.assertEqual(self.wire(), [self.TARGET, self.STOP])
+                        self.assertEqual(len(published), before)
+                        expected = 81.2
+                self.assertEqual(published[-1], (81.23, expected, False))
+                self.assertEqual(client.data.target_height_cm, expected)
+
+    async def test_target_gap_restart_waiting_for_status_read(self):
+        client = self.client
+        for updates, reason in (
+            ([], "arrived"),  # The read itself reports arrival.
+            ([(2123, 1)], "physical_override"),
+            (
+                [(2110, 1), (2120, 1), (2130, 1), (2140, 1), (2150, 0)],
+                "physical_override",
+            ),
+            ([(1000, 0), (950, 0)], "arrived"),
+            ([(1000, 0), (1150, -1)], "arrived"),
+            ([(1000, 0), (1150, 1)], "physical_override"),
+            ([(1900, -1), (1850, 0)], None),
+        ):
+            with self.subTest(updates=updates):
+                self.reset_move()
+                await client.async_move_to_height(100)
+                client._status_callback(None, _status(2100, 1))
+                self.now += 200_000_000
+                await client._move_task
+
+                async def read(uuid):
+                    self.assertEqual(uuid, client_module.STATUS_CHAR_UUID)
+                    # Let setup reach the operation lock before the read returns.
+                    await self.yield_once(0)
+                    for raw, direction in updates:
+                        client._status_callback(None, _status(raw, direction))
+                    return _status(1000, 0)
+
+                self.ble.read_gatt_char = AsyncMock(side_effect=read)
+                client._next_move_at = 0  # The restart delay has elapsed.
+                async with asyncio.timeout(1):
+                    await asyncio.gather(
+                        client._async_resync_status(), client.async_move_to_height(70)
+                    )
+
+                self.ble.read_gatt_char.assert_awaited_once()
+                prefix = [self.TARGET, self.STOP, self.END]
+                if reason is None:
+                    self.assertEqual(
+                        self.wire()[:4], prefix + [(self.MOVE, b"\xe8\x03")]
+                    )
+                    await client.async_stop()
+                    self.results("target_gap", "cancelled", "stopped")
+                    continue
+                self.assertIsNone(client._move_task)
+                self.assertEqual(
+                    self.wire(), prefix if updates else prefix + [self.STOP, self.END]
+                )
+                _, new = self.results("target_gap", reason)
+                self.assertEqual(new["target_count"], 0)
+                self.assertEqual(new["target_result"], "not_attempted")
+                if not updates:
+                    self.assertEqual(new["arrival_stop_result"], "sent")
+                    self.assertEqual(new["arrival_heartbeat_result"], "sent")
+                else:
+                    raw, direction = updates[-1]
+                    self.assertEqual(client.data.moving, bool(direction))
+                    self.assertEqual(client.data.height_cm, 60 + raw / 100)
+                    if not direction:
+                        self.assertEqual(
+                            client.data.target_height_cm, client.data.height_cm
+                        )
+                    self.assertEqual(new["transmission"], "not_attempted")
+
+    async def test_target_gap_first_target_rechecks_status_after_connect(self):
+        client = self.client
+        client._async_ble_device = AsyncMock(return_value=object())
+        self.ble.is_connected = False
+        replacement = _fake_ble_client()
+
+        async def notify(uuid, callback):
+            if uuid == client_module.STATUS_CHAR_UUID:
+                callback(None, _status(2123, 1))
+
+        replacement.start_notify.side_effect = notify
+        with patch.object(
+            client_module, "establish_connection", return_value=replacement
+        ) as connect:
+            await client.async_move_to_height(70)
+            replacement.is_connected = False
+            # A known override or arrival must not initiate a reconnect.
+            await client.async_move_to_height(70)
+            client._status_callback(None, _status(1000, 0))
+            await client.async_move_to_height(70)
+            connect.assert_awaited_once()
+        self.assertTrue(
+            all(
+                call.args[0] == client_module.CONFIG_CHAR_UUID
+                for call in replacement.write_gatt_char.await_args_list
+            )
+        )
+        self.results("physical_override", "physical_override", "arrived")
+
+    async def test_target_gap_first_target_during_connection_setup(self):
+        client = self.client
+        client._async_ble_device = AsyncMock(return_value=object())
+        for status, reason in (
+            ((2123, 1), "physical_override"),
+            ((1000, 0), "arrived"),
+        ):
+            with self.subTest(status=status):
+                self.reset_move()
+                self.ble.is_connected = False
+                replacement = _DiagnosticBle()
+
+                def configure(*args, **kwargs):
+                    if args[1] == client_module.command_name_read():
+                        replacement.status(*status)
+                        replacement.status(2000, 0)
+
+                replacement.write_gatt_char.side_effect = configure
+                with patch.object(
+                    client_module, "establish_connection", return_value=replacement
+                ):
+                    await client.async_move_to_height(70)
+                self.assertTrue(
+                    all(
+                        call.args[0] == client_module.CONFIG_CHAR_UUID
+                        for call in replacement.write_gatt_char.await_args_list
+                    )
+                )
+                (move,) = self.results(reason)
+                self.assertEqual(move["target_count"], 0)
+                replacement.write_gatt_char.reset_mock(side_effect=True)
+                await client.async_move_to_height(70)
+                replacement.write_gatt_char.assert_awaited_once_with(
+                    self.MOVE, b"\xe8\x03", response=False
+                )
+                await client.async_disconnect()
+                self.results(reason, "disconnected")
+
+    async def test_target_gap_first_target_in_flight(self):
+        client = self.client
+        for delay in (0.1, 0.25):
+            with self.subTest(delay=delay):
+                self.reset_move()
+
+                async def delayed(*args, **kwargs):
+                    if args != self.TARGET:
+                        return
+                    client._status_callback(None, _status(1900, -1))
+                    client._status_callback(None, _status(1850, 0))
+                    await asyncio.sleep(delay)
+
+                self.ble.write_gatt_char.side_effect = delayed
+                await client.async_move_to_height(100)
+                if client._move_task:
+                    await client._move_task
+                self.assertEqual(self.wire(), [self.TARGET])
+                (move,) = self.results("physical_override")
+                self.assertEqual(move["target_count"], 1)
+                self.assertEqual(client.data.target_height_cm, 78.5)
+
+    async def test_target_gap_first_target_failure_does_not_affect_retry(self):
+        client = self.client
+
+        def fail(*args, **kwargs):
+            if args == self.TARGET:
+                client._status_callback(None, _status(1900, -1))
+                client._status_callback(None, _status(1850, 0))
+                raise client_module.BleakError()
+
+        self.ble.write_gatt_char.side_effect = fail
+        with self.assertRaises(HomeAssistantError):
+            await client.async_move_to_height(100)
+        self.ble.write_gatt_char.side_effect = None
+        await client.async_move_to_height(100)
+        await client.async_stop()
+        self.assertEqual(self.wire(), [self.TARGET, self.TARGET, self.STOP, self.END])
+        self.results("unknown", "cancelled", "stopped")
+
+    async def test_target_gap_first_target_connection_lost_while_waiting(self):
+        client = self.client
+        client._async_ble_device = AsyncMock(return_value=object())
+        for change in ("drop", "replace", "session"):
+            with self.subTest(change=change):
+                self.reset_move()
+                replacement = _fake_ble_client()
+                async with client._operation_lock:
+                    setup = asyncio.create_task(client.async_move_to_height(100))
+                    await self.yield_once(0)
+                    if change == "drop":
+                        client._disconnected_callback(self.ble)
+                    elif change == "replace":
+                        client._client = replacement
+                    else:
+                        client._connection_generation = object()
+                with patch.object(
+                    client_module, "establish_connection", return_value=replacement
+                ) as connect:
+                    await setup
+                    connect.assert_not_awaited()
+                replacement.write_gatt_char.assert_not_awaited()
+                self.assertEqual(self.wire(), [])
+                self.results("disconnected")
+
+    async def test_target_gap_first_target_rechecks_calibration(self):
+        client = self.client
+        async with client._operation_lock:
+            setup = asyncio.create_task(client.async_move_to_height(100))
+            await self.yield_once(0)
+            client._status_callback(None, _status(4000, 0))
+            # The status preceded the controller's reply with the actual base.
+            client._config_callback(None, bytearray.fromhex("0103016419"))
+            client._status_callback(None, _status(4050, 0))
+        await setup
+        self.assertEqual(self.wire(), [(self.MOVE, (3500).to_bytes(2, "little"))])
+        await client.async_stop()
+        self.results("cancelled", "stopped")
+
+    async def test_target_gap_first_target_interrupted(self):
+        client = self.client
+        for action in ("cancel", "replace", "stop", "release"):
+            with self.subTest(action=action):
+                self.reset_move()
+                async with client._operation_lock:
+                    setup = asyncio.create_task(client.async_move_to_height(100))
+                    await self.yield_once(0)
+                    client._status_callback(None, _status(4000, 0))
+                    client._status_callback(None, _status(2000, 0))
+                    if action == "cancel":
+                        setup.cancel()
+                    else:
+                        interrupt = {
+                            "replace": lambda: client.async_move_to_height(100),
+                            "stop": client.async_stop,
+                            "release": client.async_release_connection,
+                        }[action]
+                        request = asyncio.create_task(interrupt())
+                        await self.yield_once(0)
+                if action == "cancel":
+                    with self.assertRaises(asyncio.CancelledError):
+                        await setup
+                    self.results("cancelled")
+                else:
+                    await asyncio.gather(setup, request)
+                if action == "stop":
+                    self.assertEqual(
+                        self.wire(), [self.STOP, (self.MOVE, b"\xd0\x07"), self.END]
+                    )
+                    self.results("replaced", "stopped")
+                elif action == "release":
+                    self.assertEqual(self.wire(), [])
+                    self.results("replaced")
+                else:
+                    if action == "cancel":
+                        await client.async_move_to_height(100)
+                    self.assertEqual(self.wire()[0], self.TARGET)
+                    await client.async_stop()
+                    self.results(
+                        "cancelled" if action == "cancel" else "replaced",
+                        "cancelled",
+                        "stopped",
+                    )
+
+    async def test_target_gap_restart_after_stop(self):
+        for status in ("previous", "during_stop", "fresh", "failed_stop", "failed_end"):
+            with self.subTest(status=status):
+                self.reset_move()
+                await self.client.async_move_to_height(100)
+                self.client._status_callback(None, _status(2070, 1))
+
+                def stop(*args, **kwargs):
+                    if args == self.STOP and status == "during_stop":
+                        self.client._status_callback(None, _status(2080, 1))
+                    if (args, status) in (
+                        (self.STOP, "failed_stop"),
+                        (self.END, "failed_end"),
+                    ):
+                        raise client_module.BleakError()
+
+                self.ble.write_gatt_char.side_effect = stop
+                self.now += 200_000_000
+                await self.client._move_task
+                self.ble.write_gatt_char.side_effect = None
+                self.assertTrue(self.client.data.moving)
+                if status == "fresh":
+                    self.client._status_callback(None, _status(2090, 1))
+
+                await self.client.async_move_to_height(70)
+                expected = [self.TARGET, self.STOP]
+                if status != "failed_stop":
+                    expected.append(self.END)
+                if status == "previous":
+                    expected.append((self.MOVE, b"\xe8\x03"))
+                    self.assertTrue(self.client.data.moving)
+                    await self.client.async_stop()
+                    expected += [self.STOP, self.END]
+                    self.results("target_gap", "cancelled", "stopped")
+                else:
+                    self.results("target_gap", "physical_override")
+                self.assertEqual(self.wire(), expected)
+
+    async def test_target_gap_stop_failure(self):
+        for failure in ("stop", "end", "replace", "none"):
+            with self.subTest(failure=failure):
+                self.reset_move()
+                replacement = _fake_ble_client()
+
+                def fail(*args, **kwargs):
+                    if args == self.STOP:
+                        if failure == "stop":
+                            raise client_module.BleakError(SENSITIVE_DIAGNOSTIC_CANARY)
+                        if failure == "replace":
+                            self.client._client = replacement
+                    if args == self.END and failure == "end":
+                        raise TimeoutError(SENSITIVE_DIAGNOSTIC_CANARY)
+
+                self.ble.write_gatt_char.side_effect = fail
+                await self.client.async_move_to_height(100)
+                self.client._status_callback(None, _status(2100, 1))
+                self.now += 200_000_000
+                await self.client._move_task
+                replacement.write_gatt_char.assert_not_awaited()
+                self.client._client = self.ble
+                tail = [self.END] if failure in ("none", "end") else []
+                self.assertEqual(self.wire(), [self.TARGET, self.STOP] + tail)
+                (result,) = self.results("target_gap")
+                self.assertEqual(
+                    result["timeout_stop_result"],
+                    "failed" if failure == "stop" else "sent",
+                )
+                self.assertEqual(
+                    result["timeout_heartbeat_result"],
+                    {"end": "failed", "none": "sent"}.get(failure, "not_attempted"),
+                )
+                self.assertEqual(
+                    result["transmission"],
+                    "unknown" if failure in ("stop", "end") else "sent",
+                )
+                self.assertNotIn(SENSITIVE_DIAGNOSTIC_CANARY, repr(self.events))
+                self.assertTrue(self.client.data.moving)
+                self.assertEqual(self.client.data.direction, "up")
+                self.assertIsNotNone(self.client._status_resync_handle)
+                self.ble.read_gatt_char = AsyncMock(return_value=_status(2150, 0))
+                await self.client._async_resync_status()
+                self.assertFalse(self.client.data.moving)
+                self.assertEqual(self.client.data.target_height_cm, 81.5)
