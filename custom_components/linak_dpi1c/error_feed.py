@@ -28,6 +28,7 @@ class ErrorFeed:
         self._idle = idle
         self._closed = False
         self._accept_notifications = False
+        self._notification_count = 0
         self._subscribe_pending = True
         self._read_pending = True
         self._task: asyncio.Task[None] | None = None
@@ -61,10 +62,11 @@ class ErrorFeed:
             self._read_pending = False
             try:
                 async with asyncio.timeout(ERROR_IO_TIMEOUT):
+                    notifications_at_start = self._notification_count
                     data = await self._client.read_gatt_char(ERROR_CHAR_UUID)
             except Exception:  # A failed snapshot does not invalidate notifications.
                 return
-            if self._connected():
+            if self._connected() and self._notification_count == notifications_at_start:
                 self._observations.error(bytes(data), "read")
 
     async def _subscribe(self) -> None:
@@ -94,5 +96,6 @@ class ErrorFeed:
 
     def _notify(self, _sender: Any, data: bytearray) -> None:
         if self._accept_notifications and self._connected():
+            self._notification_count += 1
             self._observations.set_reception("receiving")
             self._observations.error(bytes(data), "notification")

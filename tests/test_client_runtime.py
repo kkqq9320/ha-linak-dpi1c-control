@@ -396,8 +396,12 @@ class DeskDiagnosticsRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_does_not_wait_for_subscription_or_read(self):
         self._listen()
-        for operation in (self.ble.error_notify, self.ble.error_read):
+        for operation, expected in (
+            (self.ble.error_notify, ["08", "07"]),
+            (self.ble.error_read, ["08"]),
+        ):
             with self.subTest(operation=operation):
+                self.signals.clear()
                 started, resume = asyncio.Event(), asyncio.Event()
                 stopped = asyncio.Event()
 
@@ -422,12 +426,12 @@ class DeskDiagnosticsRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(stop, 0.5)
                 resume.set()
                 await asyncio.sleep(0)
-                self.assertEqual(self.signals, ["08"])
-                self.signals.clear()
                 operation.side_effect = None
                 await self.client.async_disconnect()
+                self.assertEqual(self.signals, expected)
 
     async def test_motion_during_subscription_defers_only_the_read(self):
+        self._listen()
         started, resume = asyncio.Event(), asyncio.Event()
 
         async def blocked():
@@ -435,16 +439,37 @@ class DeskDiagnosticsRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await resume.wait()
 
         self.ble.error_notify.side_effect = blocked
+        self.ble.error_read.return_value = bytearray([2])
         await asyncio.wait_for(self.client.async_refresh(), 0.5)
         await asyncio.wait_for(started.wait(), 0.5)
+        self.ble.error(1)
         self.ble.status(2100, 1)
         resume.set()
         await asyncio.sleep(0)
         self.ble.error_read.assert_not_awaited()
+        self.assertEqual(self.signals, ["01"])
         self.ble.status(2200, 0)
         await asyncio.sleep(0)
         self.ble.error_notify.assert_awaited_once()
         self.ble.error_read.assert_awaited_once()
+        self.assertEqual(self.signals, ["01", "02"])
+
+    async def test_notification_during_read_prevents_stale_clear(self):
+        def decode(payload):
+            if payload == b"clear":
+                return protocol_module.ErrorReport("clear")
+            return protocol_module.ErrorReport("current", "E02")
+
+        async def snapshot():
+            self.ble.error(1)
+            return bytearray(b"clear")
+
+        self.client.observations = client_module.DeskObservations(decoder=decode)
+        self.ble.error_read.side_effect = snapshot
+        await self.client.async_refresh()
+        await asyncio.sleep(0)
+        self.ble.error_read.assert_awaited_once()
+        self.assertEqual(self.client.observations.current_error, "E02")
 
     async def test_disconnect_during_read_invalidates_late_results(self):
         self._listen()

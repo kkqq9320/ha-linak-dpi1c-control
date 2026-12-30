@@ -74,7 +74,6 @@ class DeskObservations:
         if not self._pending:
             self.dropped_events = False
         self._warned = False
-        self._notified = False
         self._active_code: str | None = None
         self._last_signal: tuple[bytes | int, int] | None = None
         self.reception: Reception = "pending"
@@ -152,11 +151,7 @@ class DeskObservations:
             self._publish_current(self.utcnow())
 
     def error(self, payload: bytes, source: Literal["read", "notification"]) -> None:
-        """Apply a candidate signal. Notifications supersede the initial read."""
-        if source == "read" and self._notified:
-            return
-        if source == "notification":
-            self._notified = True
+        """Apply a candidate signal in delivery order."""
         now = self.now_ms()
         at = self.utcnow()
         report = self._decoder(payload)
