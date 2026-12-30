@@ -73,6 +73,7 @@ ADDITIONAL_DISCOVERY_TIMEOUT = 15.0
 MOVE_COMMAND_INTERVAL = 0.05
 MOVE_TARGET_GAP_NS = 200_000_000
 MOVE_MAX_DURATION = 45.0
+STOP_TO_HEARTBEAT_DELAY = 0.1
 # After a stop command the desk coasts for about 0.5 s before it stands still.
 MOVE_RESTART_DELAY = 2.0
 # The desk ignores a new target for about 0.4 s after it reports standing still.
@@ -325,7 +326,7 @@ class LinakDpi1cClient:
                 if self._move_restart_handshake_required:
                     command.stop("restart")
                     await self._write_ctrl(command_stop())
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(STOP_TO_HEARTBEAT_DELAY)
                     await self._write_move(command_heartbeat())
                     self._move_restart_handshake_required = False
                     self._set_stopped()
@@ -397,7 +398,7 @@ class LinakDpi1cClient:
                 await self._write_ctrl(command_stop())
                 if not was_ble_move:
                     await self._write_physical_stop_target()
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(STOP_TO_HEARTBEAT_DELAY)
                 await self._write_move(command_heartbeat())
                 if self.data.moving:
                     # The desk still coasts and reports when it stands still.
@@ -793,7 +794,7 @@ class LinakDpi1cClient:
         prior_notifications = self._status_notification_count
         stop_sent = False
         try:
-            await self._async_stop_on_connection(move, delay=0.1)
+            await self._async_stop_on_connection(move, delay=STOP_TO_HEARTBEAT_DELAY)
             stop_sent = True
         except (LinakDpi1cError, TimeoutError):
             _LOGGER.error("Failed to finish the delayed LINAK DPI1C movement")
@@ -809,7 +810,7 @@ class LinakDpi1cClient:
         command.stop("timeout")
         _LOGGER.warning(message, target_cm)
         try:
-            await self._async_stop_on_connection(move, delay=0.1)
+            await self._async_stop_on_connection(move, delay=STOP_TO_HEARTBEAT_DELAY)
         except LinakDpi1cError as err:
             _LOGGER.error("LINAK DPI1C movement failed: %s", err)
             return
@@ -937,7 +938,7 @@ class LinakDpi1cClient:
                 self._move_restart_handshake_required = True
                 command.stop("interrupted")
                 await self._write_with_client(client, CTRL_CHAR_UUID, command_stop())
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(STOP_TO_HEARTBEAT_DELAY)
                 await self._write_with_client(client, MOVE_CHAR_UUID, command_heartbeat())
                 self._move_restart_handshake_required = False
                 self._set_stopped()
