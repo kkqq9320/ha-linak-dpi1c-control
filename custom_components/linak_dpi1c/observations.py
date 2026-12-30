@@ -53,20 +53,26 @@ class DeskObservations:
         decoder: Callable[[bytes], ErrorReport] = decode_error,
         overlap: Overlap | None = None,
     ) -> None:
-        self._now_ms = now_ms
-        self._utcnow = utcnow
+        self.now_ms = now_ms
+        self.utcnow = utcnow
         self._decoder = decoder
         self.overlap = overlap
         self._listeners: dict[str, list[Listener]] = defaultdict(list)
         self._pending: deque[DeskEvent] = deque(maxlen=32)
         self._ready = False
+        self.dropped_events = False
         self.reset_connection()
 
     def reset_connection(self) -> None:
         """Drop connection-local data, keeping entity subscriptions intact."""
         self.reset_motion()
-        self._pending.clear()
-        self.dropped_events = False
+        # Command requests and writes can span a reconnect during platform setup.
+        self._pending = deque(
+            (event for event in self._pending if event.key == "ha_motion_command"),
+            maxlen=self._pending.maxlen,
+        )
+        if not self._pending:
+            self.dropped_events = False
         self._warned = False
         self._notified = False
         self._active_code: str | None = None
@@ -75,7 +81,7 @@ class DeskObservations:
         self.interpretation = "unknown"
         self.current_error: str | None = None
         if self._listeners.get("current_error"):
-            self._publish_current(self._utcnow())
+            self._publish_current(self.utcnow())
 
     def reset_motion(self) -> None:
         """Discard incomplete motion after a bad sample or recalibration."""
@@ -115,9 +121,9 @@ class DeskObservations:
             try:
                 callback(event)
             except Exception:  # noqa: BLE001 - isolate diagnostic callbacks from control
-                self._warn_once()
+                self.warn_once()
 
-    def _warn_once(self) -> None:
+    def warn_once(self) -> None:
         if not self._warned:
             self._warned = True
             _LOGGER.warning("A desk diagnostic callback failed")
@@ -143,7 +149,7 @@ class DeskObservations:
         if self.reception != reception:
             self.reception = reception
             self.current_error = None
-            self._publish_current(self._utcnow())
+            self._publish_current(self.utcnow())
 
     def error(self, payload: bytes, source: Literal["read", "notification"]) -> None:
         """Apply a candidate signal. Notifications supersede the initial read."""
@@ -151,8 +157,8 @@ class DeskObservations:
             return
         if source == "notification":
             self._notified = True
-        now = self._now_ms()
-        at = self._utcnow()
+        now = self.now_ms()
+        at = self.utcnow()
         report = self._decoder(payload)
         before = self.current_error, self.interpretation
         current = None
@@ -222,16 +228,16 @@ class DeskObservations:
 
     def status(self, status: DeskStatus) -> None:
         """Consume a validated live notification with its calibrated height."""
-        now = self._now_ms()
+        now = self.now_ms()
         result = self._detector.feed(status.raw_height, status.speed, now)
         if result is None:
             if self._detector.reversal_ms is None:
                 self._reversed_at = None
             elif self._reversed_at is None:
-                self._reversed_at = self._utcnow()
+                self._reversed_at = self.utcnow()
             return
 
-        at = self._utcnow()
+        at = self.utcnow()
         reversed_at = self._reversed_at
         self._reversed_at = None
         if reversed_at is None:
@@ -244,7 +250,7 @@ class DeskObservations:
                     raise TypeError("Invalid command overlap attributes")
                 association = fields
             except Exception:  # noqa: BLE001 - isolate diagnostic callbacks from control
-                self._warn_once()
+                self.warn_once()
         base_raw = round(status.height_cm * HEIGHT_SCALE) - status.raw_height
         self.emit(
             DeskEvent(

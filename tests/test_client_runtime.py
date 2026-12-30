@@ -2972,3 +2972,282 @@ class LinakDpi1cEntityRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     published.clear()
                     await turn()
                     self.assertEqual(published[-1:], [is_on])
+
+
+class CommandRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    CTRL = "99fa0002-338a-1024-8a49-009c0215f78a"
+    MOVE = "99fa0031-338a-1024-8a49-009c0215f78a"
+    STOP = (CTRL, b"\xff\x00")
+    END = (MOVE, b"\x01\x80")
+    TARGET = (MOVE, b"\xa0\x0f")  # 100 cm
+
+    def setUp(self):
+        self.client = client_module.LinakDpi1cClient(_FakeHass(), "test", "Desk")
+        self.ble = _fake_ble_client()
+        self.client._client = self.ble
+        self.client.data.height_cm = 80
+        self.events = []
+        self.client.observations.subscribe("ha_motion_command", self.events.append)
+        self.addAsyncCleanup(self.client.async_disconnect)
+
+    def stages(self, stage):
+        self.client.observations.mark_ready()
+        return [e.attributes for e in self.events if e.event_type == stage]
+
+    def results(self, *reasons):
+        requests = self.stages("requested")
+        finished = self.stages("finished")
+        ids = [r["request_id"] for r in requests]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertCountEqual(ids, [f["request_id"] for f in finished])
+        ordered = sorted(finished, key=lambda f: ids.index(f["request_id"]))
+        self.assertEqual([f["reason"] for f in ordered], list(reasons))
+        return ordered
+
+    def wire(self):
+        writes = self.ble.write_gatt_char.await_args_list
+        for call in writes:
+            self.assertEqual(call.kwargs, {"response": False})
+        return [call.args for call in writes]
+
+    async def test_command_ownership(self):
+        client = self.client
+        client.data.preset_raw_heights[3] = 4000
+        async with client._movement_lock:
+            old = asyncio.create_task(client.async_move_down())
+            await asyncio.sleep(0)
+            new = asyncio.create_task(client.async_move_to_preset(3))
+            await asyncio.sleep(0)
+        await asyncio.gather(old, new)
+        client.data.height_cm = 100  # Arrival reported before the loop can stop.
+        await client.async_move_to_preset(3)
+        first, second, third = self.results("replaced", "replaced", "arrived")
+        self.assertEqual(first["transmission"], "not_attempted")
+        self.assertEqual([second["preset"], third["preset"]], [4, 4])
+        self.assertEqual(second["target_count"], 1)
+        self.assertEqual(third["target_count"], 0)
+        self.assertEqual(
+            self.wire(), [self.TARGET, self.STOP, self.END, self.STOP, self.END]
+        )
+        self.assertEqual(
+            [(s["request_id"], s.get("stop_reason")) for s in self.stages("sent")],
+            [(second["request_id"], None)]
+            + [
+                (third["request_id"], purpose)
+                for purpose in ("restart", "restart", "arrival", "arrival")
+            ],
+        )
+
+    async def test_command_ownership_cancel_before_loop_starts(self):
+        await self.client.async_move_up()
+        await self.client.async_stop()
+        movement, stop = self.results("cancelled", "stopped")
+        self.assertEqual(movement["command_type"], "up")
+        self.assertEqual(stop["command_type"], "stop")
+        self.assertEqual(stop["manual_stop_target_result"], "not_attempted")
+        self.assertEqual(self.wire(), [(self.MOVE, b"\x64\x19"), self.STOP, self.END])
+
+    async def test_command_ownership_replaced_during_first_write(self):
+        started = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def pause(*args, **kwargs):
+            if not started.is_set():
+                started.set()
+                await resume.wait()
+
+        self.ble.write_gatt_char.side_effect = pause
+        move = asyncio.create_task(self.client.async_move_to_height(100))
+        await asyncio.wait_for(started.wait(), 1)
+        stop = asyncio.create_task(self.client.async_stop())
+        await asyncio.sleep(0)
+        resume.set()
+        await asyncio.gather(move, stop)
+        old, new = self.results("replaced", "stopped")
+        self.assertEqual(old["interrupted_stop_result"], "sent")
+        self.assertEqual(new["manual_stop_target_result"], "sent")
+        self.assertEqual(
+            self.wire(),
+            [
+                self.TARGET,
+                self.STOP,
+                self.END,
+                self.STOP,
+                (self.MOVE, b"\xd0\x07"),
+                self.END,
+            ],
+        )
+
+    async def test_command_ownership_disconnect_and_panel(self):
+        await self.client.async_move_up()
+        self.client._status_callback(None, _status(2000, -1))
+        await asyncio.sleep(0)
+        await self.client.async_move_down()
+        task = self.client._move_task
+        self.client._disconnected_callback(self.ble)
+        await asyncio.gather(task, return_exceptions=True)
+        self.results("physical_override", "disconnected")
+        self.assertEqual(self.wire(), [(self.MOVE, b"\x64\x19"), (self.MOVE, b"\0\0")])
+
+    async def test_command_wire_parity(self):
+        async def arrive(*args, **kwargs):
+            if self.ble.write_gatt_char.await_count == 3:
+                self.client.data.height_cm = 100
+
+        self.ble.write_gatt_char.side_effect = arrive
+        await self.client.async_move_to_height(100)
+        await self.client._move_task
+        (result,) = self.results("arrived")
+        self.assertEqual(self.wire(), [self.TARGET] * 3 + [self.STOP, self.END])
+        self.assertEqual(result["target_count"], 3)
+        self.assertEqual(result["arrival_heartbeat_result"], "sent")
+        sent = self.stages("sent")
+        self.assertEqual(
+            [s["write_type"] for s in sent], ["target", "stop", "heartbeat"]
+        )
+        self.assertLess(sent[0]["sent_at"], result["last_target_sent_at"])
+        self.assertLess(result["last_target_sent_at"], sent[1]["attempted_at"])
+
+    async def test_command_wire_parity_manual_stop_partial_failure(self):
+        self.client.data.speed = 2
+        self.ble.write_gatt_char.side_effect = [
+            None,
+            client_module.BleakError(SENSITIVE_DIAGNOSTIC_CANARY),
+        ]
+        with self.assertRaisesRegex(
+            HomeAssistantError, "^Failed to write BLE command$"
+        ):
+            await self.client.async_stop()
+        self.assertEqual(self.wire(), [self.STOP, (self.MOVE, b"\x02\x08")])
+        (result,) = self.results("unknown")
+        self.assertEqual(result["transmission"], "unknown")
+        self.assertEqual(result["manual_stop_result"], "sent")
+        self.assertEqual(result["manual_stop_target_result"], "failed")
+        self.assertEqual(result["manual_heartbeat_result"], "not_attempted")
+        self.assertNotIn(SENSITIVE_DIAGNOSTIC_CANARY, repr(self.events))
+
+    async def test_command_wire_parity_cancellation(self):
+        started = asyncio.Event()
+
+        async def block(*args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.ble.write_gatt_char.side_effect = block
+        task = asyncio.create_task(self.client.async_move_to_height(100))
+        await asyncio.wait_for(started.wait(), 1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        (result,) = self.results("unknown")
+        self.assertEqual(result["target_result"], "cancelled")
+        self.assertEqual(result["transmission"], "unknown")
+        self.assertEqual(result["target_count"], 0)
+        self.assertIn("target_attempted_at", result)
+        self.assertFalse(self.stages("sent"))
+        self.assertEqual(self.wire(), [self.TARGET])
+
+    async def test_command_ownership_timeout_and_missing_preset(self):
+        with self.assertRaises(HomeAssistantError):
+            await self.client.async_move_to_preset(0)
+        with patch.object(client_module, "MOVE_START_TIMEOUT", 0):
+            await self.client.async_move_to_height(100)
+            await self.client._move_task
+        preset, move = self.results("not_sent", "timeout")
+        self.assertEqual(preset["preset"], 1)
+        self.assertEqual(move["timeout_stop_result"], "sent")
+        self.assertEqual(self.wire(), [self.TARGET, self.STOP, self.END])
+
+    async def test_command_wire_parity_recording_failure(self):
+        self.client.observations.mark_ready()
+        self.client.observations.emit = Mock(side_effect=RuntimeError("private"))
+        self.ble.write_gatt_char.side_effect = [None, None, None, TimeoutError()]
+        await self.client.async_stop()
+        with self.assertRaises(TimeoutError):
+            await self.client.async_move_up()
+        self.assertEqual(
+            self.wire(),
+            [self.STOP, (self.MOVE, b"\xd0\x07"), self.END, (self.MOVE, b"\x64\x19")],
+        )
+
+    async def test_command_reconnect_preserves_request(self):
+        self.ble.is_connected = False
+        self.client._async_ble_device = AsyncMock(return_value=object())
+        replacement = _fake_ble_client()
+        with patch.object(
+            client_module, "establish_connection", return_value=replacement
+        ):
+            await self.client.async_move_to_height(100)
+        await self.client.async_disconnect()
+        (move,) = self.results("disconnected")
+        self.assertEqual(move["target_count"], 1)
+        self.assertEqual(len(self.stages("sent")), 1)
+        self.assertEqual(self.stages("sent")[0]["request_id"], move["request_id"])
+
+    async def test_command_unavailable_and_internal_control(self):
+        self.client._async_ble_device = AsyncMock(return_value=None)
+        self.ble.is_connected = False
+        with self.assertRaises(HomeAssistantError):
+            await self.client.async_move_down()
+        (move,) = self.results("communication_failure")
+        self.assertEqual(move["transmission"], "not_attempted")
+        self.ble.is_connected = True
+        await self.client._write_arrival_stop()
+        self.assertEqual(len(self.stages("requested")), 1)
+        internal = self.stages("finished")[1]
+        self.assertEqual(internal["command_type"], "internal")
+        self.assertEqual(internal["arrival_heartbeat_result"], "sent")
+        self.assertEqual(
+            {s["request_id"] for s in self.stages("sent")}, {internal["request_id"]}
+        )
+
+    async def test_command_wire_parity_failure_after_success(self):
+        self.ble.write_gatt_char.side_effect = [None, client_module.BleakError()]
+        await self.client.async_move_to_height(100)
+        with self.assertLogs(client_module.__name__, level="ERROR"):
+            await self.client._move_task
+        (move,) = self.results("unknown")
+        self.assertEqual(move["target_result"], "failed")
+        self.assertEqual(move["target_count"], 1)
+        self.assertEqual(move["last_target_sent_at"], self.stages("sent")[0]["sent_at"])
+        self.assertLess(move["last_target_sent_at"], move["target_attempted_at"])
+        self.assertEqual(self.wire(), [self.TARGET, self.TARGET])
+
+    async def test_command_ownership_arrival_write_timeout(self):
+        async def arrive(*args, **kwargs):
+            if args == self.END:
+                raise TimeoutError
+            self.client.data.height_cm = 100
+
+        self.ble.write_gatt_char.side_effect = arrive
+        await self.client.async_move_to_height(100)
+        with self.assertRaises(TimeoutError):
+            await self.client._move_task
+        (move,) = self.results("unknown")
+        self.assertEqual(move["arrival_stop_result"], "sent")
+        self.assertEqual(move["arrival_heartbeat_result"], "failed")
+        self.assertEqual(self.wire(), [self.TARGET, self.STOP, self.END])
+
+    async def test_command_overlap_after_control_reconnect(self):
+        now = 500
+        self.client.observations.now_ms = lambda: now
+        self.ble.is_connected = False
+        replacement = _DiagnosticBle()
+        self.client._async_ble_device = AsyncMock(return_value=object())
+        with patch.object(
+            client_module, "establish_connection", return_value=replacement
+        ):
+            await self.client.async_move_to_height(100)
+        overlap = self.client.observations.overlap
+        self.assertEqual(overlap(499, 500)["command_overlap"], "unknown")
+        now = 3000
+        rollbacks = []
+        self.client.observations.subscribe("suspected_rollback", rollbacks.append)
+        replacement.status(2000, 1)
+        replacement.status(2200, 1)
+        replacement.status(2100, -1)
+        replacement.status(1800, 0)
+        sent = self.stages("sent")[0]
+        self.assertEqual(rollbacks[0].attributes["request_id"], sent["request_id"])
+        self.assertEqual(rollbacks[0].attributes["sent_at"], sent["sent_at"])
+        self.assertEqual(rollbacks[0].attributes["write_type"], "target")
