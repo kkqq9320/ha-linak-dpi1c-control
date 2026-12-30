@@ -167,10 +167,368 @@ class _FakeEntry:
 def _fake_ble_client():
     return SimpleNamespace(
         is_connected=True,
+        services=SimpleNamespace(get_characteristic=lambda _uuid: None),
         start_notify=AsyncMock(),
         write_gatt_char=AsyncMock(),
         disconnect=AsyncMock(),
     )
+
+
+def _status(raw, direction):
+    speed = (direction * 16).to_bytes(2, "little", signed=True)
+    return bytearray(raw.to_bytes(2, "little") + speed)
+
+
+class _DiagnosticBle:
+    """Separate the optional characteristic from mandatory desk traffic."""
+
+    def __init__(self):
+        self.is_connected = True
+        self.services = Mock()
+        self.services.get_characteristic.return_value = SimpleNamespace(
+            properties=["notify", "read"]
+        )
+        self.callbacks = {}
+        self.subscriptions = []
+        self.status_read = AsyncMock(return_value=_status(2000, 0))
+        self.error_notify = AsyncMock()
+        self.error_read = AsyncMock(return_value=bytearray())
+        self.write_gatt_char = AsyncMock()
+        self.disconnect = AsyncMock()
+
+    async def start_notify(self, uuid, callback):
+        self.callbacks[uuid] = callback
+        self.subscriptions.append(uuid)
+        if uuid == protocol_module.ERROR_CHAR_UUID:
+            await self.error_notify()
+
+    async def read_gatt_char(self, uuid):
+        if uuid == protocol_module.ERROR_CHAR_UUID:
+            return await self.error_read()
+        if uuid == protocol_module.STATUS_CHAR_UUID:
+            return await self.status_read()
+        raise AssertionError("Unexpected read")
+
+    def status(self, raw, direction):
+        self.callbacks[protocol_module.STATUS_CHAR_UUID](None, _status(raw, direction))
+
+    def error(self, value):
+        self.callbacks[protocol_module.ERROR_CHAR_UUID](None, bytearray([value]))
+
+
+class DeskDiagnosticsRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.ble = _DiagnosticBle()
+        self.client = client_module.LinakDpi1cClient(_FakeHass(), "test", "Desk")
+        self.client._async_ble_device = AsyncMock(return_value=object())
+        self.connect = self.enterContext(
+            patch.object(client_module, "establish_connection", return_value=self.ble)
+        )
+        self.addAsyncCleanup(self.client.async_disconnect)
+
+    def _listen(self):
+        self.signals = []
+        self.rollbacks = []
+        obs = self.client.observations
+        obs.subscribe(
+            "unparsed_signal", lambda e: self.signals.append(e.attributes["hex_value"])
+        )
+        obs.subscribe("suspected_rollback", self.rollbacks.append)
+        obs.mark_ready()
+
+    async def test_optional_feed_lifetime(self):
+        ble = self.ble
+        status_started, resume_status = asyncio.Event(), asyncio.Event()
+
+        async def delayed_status():
+            status_started.set()
+            await resume_status.wait()
+            return _status(2000, 0)
+
+        ble.status_read.side_effect = delayed_status
+        refresh = asyncio.create_task(self.client.async_refresh())
+        await asyncio.wait_for(status_started.wait(), 0.5)
+        self.assertEqual(
+            ble.subscriptions,
+            [protocol_module.STATUS_CHAR_UUID, protocol_module.CONFIG_CHAR_UUID],
+        )
+        resume_status.set()
+        await asyncio.wait_for(refresh, 0.5)
+        await asyncio.sleep(0)
+        ble.error_notify.assert_awaited_once()
+        ble.error_read.assert_awaited_once()
+        self._listen()
+        ble.error(1)
+        await self.client.async_refresh()
+        await asyncio.sleep(0)
+        ble.error_notify.assert_awaited_once()
+        ble.error_read.assert_awaited_once()
+
+        # Even callbacks retained by a reused transport belong to its old session.
+        stale = ble.callbacks.copy()
+        lost = self.connect.await_args.kwargs["disconnected_callback"]
+        await self.client.async_release_connection()
+        self.assertEqual(self.client.observations.reception, "pending")
+        await self.client.async_resume_connection()
+        await asyncio.sleep(0)
+        lost(ble)
+        stale[protocol_module.STATUS_CHAR_UUID](None, _status(2100, 1))
+        stale[protocol_module.CONFIG_CHAR_UUID](None, bytearray.fromhex("0103016419"))
+        stale[protocol_module.ERROR_CHAR_UUID](None, bytearray([2]))
+        self.assertEqual(self.client.data.height_cm, 80.0)
+        self.assertTrue(self.client.connected)
+        self.assertEqual(ble.error_notify.await_count, 2)
+        self.assertEqual(ble.error_read.await_count, 2)
+        ble.error(3)
+        await self.client.async_disconnect()
+        ble.error(4)
+        self.assertEqual(self.signals, ["01", "03"])
+
+    async def test_failed_first_refresh_does_not_start_optional_work(self):
+        self.ble.status_read.side_effect = client_module.BleakError("unavailable")
+        with self.assertRaises(client_module.LinakDpi1cError):
+            await self.client.async_refresh()
+        await asyncio.sleep(0)
+        self.ble.error_notify.assert_not_awaited()
+        self.ble.error_read.assert_not_awaited()
+        self.ble.status_read.side_effect = None
+        await self.client.async_refresh()
+        await asyncio.sleep(0)
+        self.ble.error_notify.assert_awaited_once()
+
+    async def test_disconnect_during_rediscovery_still_marks_desk_offline(self):
+        await self.client.async_refresh()
+        await asyncio.sleep(0)
+        lost = self.connect.await_args.kwargs["disconnected_callback"]
+        self.ble.is_connected = False
+
+        async def discover():
+            lost(self.ble)
+            return None
+
+        self.client._async_ble_device.side_effect = discover
+        with self.assertRaises(client_module.LinakDpi1cError):
+            await self.client.async_refresh()
+        self.assertFalse(self.client.data.connected)
+        self.assertEqual(self.client.observations.reception, "pending")
+
+    async def test_optional_failures_are_independent(self):
+        self._listen()
+        ble = self.ble
+        characteristic = ble.services.get_characteristic.return_value
+        ble.services.get_characteristic.return_value = None
+        await self.client.async_refresh()
+        await asyncio.sleep(0)
+        self.assertEqual(self.client.observations.reception, "unsupported")
+        ble.error_notify.assert_not_awaited()
+        ble.error_read.assert_not_awaited()
+        await self.client.async_disconnect()
+
+        ble.services.get_characteristic.return_value = characteristic
+        ble.error_notify.side_effect = client_module.BleakError(
+            SENSITIVE_DIAGNOSTIC_CANARY
+        )
+        ble.error_read.return_value = bytearray([5])
+        await self.client.async_refresh()
+        await asyncio.sleep(0)
+        self.assertEqual(self.client.observations.reception, "failed")
+        self.assertEqual(self.signals, ["05"])
+        await self.client.async_disconnect()
+
+        ble.error_notify.side_effect = None
+        ble.error_read.side_effect = TimeoutError(SENSITIVE_DIAGNOSTIC_CANARY)
+        await self.client.async_refresh()
+        await asyncio.sleep(0)
+        ble.error(6)
+        self.assertEqual(self.client.observations.reception, "receiving")
+        self.assertEqual(self.signals, ["05", "06"])
+
+    async def test_optional_timeouts_are_separate_and_not_retried(self):
+        feed = importlib.import_module("custom_components.linak_dpi1c.error_feed")
+        self.assertEqual(feed.ERROR_IO_TIMEOUT, 2.0)
+        subscribed, read = asyncio.Event(), asyncio.Event()
+
+        async def hang(cancelled):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        async def subscribe():
+            await hang(subscribed)
+
+        async def snapshot():
+            await hang(read)
+
+        self.ble.error_notify.side_effect = subscribe
+        self.ble.error_read.side_effect = snapshot
+        with patch.object(feed, "ERROR_IO_TIMEOUT", 0.01):
+            await self.client.async_refresh()
+            await asyncio.wait_for(subscribed.wait(), 0.5)
+            await asyncio.wait_for(read.wait(), 0.5)
+            await self.client.async_refresh()
+            await asyncio.sleep(0)
+        self.ble.error_notify.assert_awaited_once()
+        self.ble.error_read.assert_awaited_once()
+        self.assertEqual(self.client.observations.reception, "failed")
+
+    async def test_release_during_subscription_discards_late_success(self):
+        self._listen()
+        started, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def delayed_subscribe():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+
+        self.ble.error_notify.side_effect = delayed_subscribe
+        await asyncio.wait_for(self.client.async_refresh(), 0.5)
+        await asyncio.wait_for(started.wait(), 0.5)
+        await asyncio.wait_for(self.client.async_release_connection(), 0.5)
+        await asyncio.wait_for(cancelled.wait(), 0.5)
+        self.ble.error(13)
+        self.ble.error_read.assert_not_awaited()
+        self.assertEqual(self.signals, [])
+        self.assertEqual(self.client.observations.reception, "pending")
+
+    async def test_stop_does_not_wait_for_subscription_or_read(self):
+        self._listen()
+        for operation in (self.ble.error_notify, self.ble.error_read):
+            with self.subTest(operation=operation):
+                started, resume = asyncio.Event(), asyncio.Event()
+                stopped = asyncio.Event()
+
+                async def blocked():
+                    started.set()
+                    await resume.wait()
+                    return bytearray([7])
+
+                async def write(uuid, payload, **kwargs):
+                    if uuid == protocol_module.CTRL_CHAR_UUID:
+                        stopped.set()
+
+                operation.side_effect = blocked
+                self.ble.error_read.return_value = bytearray([7])
+                self.ble.write_gatt_char.side_effect = write
+                await asyncio.wait_for(self.client.async_refresh(), 0.5)
+                await asyncio.wait_for(started.wait(), 0.5)
+                self.ble.error(8)
+                stop = asyncio.create_task(self.client.async_stop())
+                await asyncio.wait_for(stopped.wait(), 0.5)
+                self.assertFalse(resume.is_set())
+                await asyncio.wait_for(stop, 0.5)
+                resume.set()
+                await asyncio.sleep(0)
+                self.assertEqual(self.signals, ["08"])
+                self.signals.clear()
+                operation.side_effect = None
+                await self.client.async_disconnect()
+
+    async def test_motion_during_subscription_defers_only_the_read(self):
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def blocked():
+            started.set()
+            await resume.wait()
+
+        self.ble.error_notify.side_effect = blocked
+        await asyncio.wait_for(self.client.async_refresh(), 0.5)
+        await asyncio.wait_for(started.wait(), 0.5)
+        self.ble.status(2100, 1)
+        resume.set()
+        await asyncio.sleep(0)
+        self.ble.error_read.assert_not_awaited()
+        self.ble.status(2200, 0)
+        await asyncio.sleep(0)
+        self.ble.error_notify.assert_awaited_once()
+        self.ble.error_read.assert_awaited_once()
+
+    async def test_disconnect_during_read_invalidates_late_results(self):
+        self._listen()
+        started, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def late_read():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                return bytearray([9])
+
+        self.ble.error_read.side_effect = late_read
+        await asyncio.wait_for(self.client.async_refresh(), 0.5)
+        await asyncio.wait_for(started.wait(), 0.5)
+        self.connect.await_args.kwargs["disconnected_callback"](self.ble)
+        await asyncio.wait_for(cancelled.wait(), 0.5)
+        self.ble.error(10)
+        self.assertEqual(self.signals, [])
+        self.assertEqual(self.client.observations.reception, "pending")
+
+    async def test_command_reconnect_waits_for_control_to_finish(self):
+        stopping = asyncio.Event()
+
+        async def write(uuid, payload, **kwargs):
+            if uuid == protocol_module.CTRL_CHAR_UUID:
+                stopping.set()
+
+        self.ble.write_gatt_char.side_effect = write
+        await self.client.async_move_to_height(95)
+        await asyncio.sleep(0)
+        self.ble.status_read.assert_not_awaited()
+        self.ble.error_notify.assert_not_awaited()
+        stop = asyncio.create_task(self.client.async_stop())
+        await asyncio.wait_for(stopping.wait(), 0.5)
+        self.ble.error_notify.assert_not_awaited()
+        await stop
+        await asyncio.sleep(0)
+        self.ble.error_notify.assert_awaited_once()
+        self.ble.error_read.assert_awaited_once()
+        await self.client.async_refresh()
+        await asyncio.sleep(0)
+        self.ble.error_notify.assert_awaited_once()
+        self.ble.error_read.assert_awaited_once()
+
+    async def test_live_status_only(self):
+        now = 0
+        self.client.observations = client_module.DeskObservations(now_ms=lambda: now)
+        self._listen()
+        ble = self.ble
+        await self.client.async_refresh()
+        await asyncio.sleep(0)
+        ble.status_read.return_value = _status(2000, 1)
+        await self.client.async_refresh()
+        ble.write_gatt_char.reset_mock()
+
+        def reverse():
+            nonlocal now
+            ble.status(2200, 1)
+            ble.status(2150, -1)
+            ble.status(1800, 0)
+            now += 1000  # Keep successive movement scenarios independent.
+
+        reverse()
+        self.assertFalse(self.rollbacks)
+        ble.status(2000, 1)
+        calibrate = ble.callbacks[protocol_module.CONFIG_CHAR_UUID]
+        calibrate(None, bytearray.fromhex("0103016419"))
+        ble.error(11)
+        reverse()
+        self.assertFalse(self.rollbacks)
+        ble.status(2000, 1)
+        with self.assertLogs(client_module.__name__, level="WARNING"):
+            ble.callbacks[protocol_module.STATUS_CHAR_UUID](None, bytearray([0]))
+        ble.error(12)
+        reverse()
+        self.assertFalse(self.rollbacks)
+        self.assertEqual(self.signals, ["0B", "0C"])
+        ble.status(2000, 1)
+        calibrate(None, bytearray.fromhex("0103016419"))  # Unchanged.
+        reverse()
+        self.assertEqual(len(self.rollbacks), 1)
+        self.assertEqual(self.rollbacks[0].attributes["distance_cm"], 4.0)
+        ble.write_gatt_char.assert_not_awaited()
 
 
 def _controlled_restart_sleep():
