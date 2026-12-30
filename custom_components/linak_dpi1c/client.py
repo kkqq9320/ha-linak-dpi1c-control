@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from time import monotonic
 from typing import Any
@@ -26,6 +27,8 @@ from .bluetooth_helpers import (
     linak_connection_options,
 )
 from .const import MODEL
+from .error_feed import ErrorFeed
+from .observations import DeskObservations
 from .protocol import (
     BASE_HEIGHT_CM,
     CONFIG_CHAR_UUID,
@@ -125,6 +128,10 @@ class LinakDpi1cClient:
         self._data_callback: Callable[[LinakDpi1cData], None] | None = None
         self._connection_lost_callback: Callable[[], None] | None = None
         self._client: BleakClient | None = None
+        self.observations = DeskObservations()
+        self._error_feed: ErrorFeed | None = None
+        self._connection_generation: object | None = None
+        self._controls_in_progress = 0
         self._connection_lock = asyncio.Lock()
         self._operation_lock = asyncio.Lock()
         self._movement_lock = asyncio.Lock()
@@ -152,13 +159,51 @@ class LinakDpi1cClient:
         """Return whether automatic reconnection is disabled."""
         return self._released
 
+    @asynccontextmanager
+    async def _control(self, lock: asyncio.Lock) -> AsyncIterator[None]:
+        """Count queued and nested operations without giving diagnostics a lock."""
+        self._controls_in_progress += 1
+        try:
+            async with lock:
+                yield
+        finally:
+            self._controls_in_progress -= 1
+            self._resume_error_feed()
+
+    def _idle_for_diagnostics(self) -> bool:
+        return not (
+            self._released
+            or self._controls_in_progress
+            or self._stops_in_progress
+            or self._is_move_task_active()
+            or self.data.moving
+        )
+
+    def _resume_error_feed(self) -> None:
+        if self._error_feed is not None:
+            self._error_feed.resume()
+
+    def _enable_error_feed(self, client: BleakClient) -> None:
+        if self._client is client and self._error_feed is None:
+            self._error_feed = ErrorFeed(
+                client, self.observations, self._idle_for_diagnostics
+            )
+            self._resume_error_feed()
+
+    def _reset_observations(self) -> None:
+        self._connection_generation = None
+        if self._error_feed is not None:
+            self._error_feed.close()
+            self._error_feed = None
+        self.observations.reset_connection()
+
     async def async_disconnect(self) -> None:
         self._invalidate_move_requests()
-        async with self._movement_lock:
+        async with self._control(self._movement_lock):
             self._move_restart_required = False
             self._move_restart_handshake_required = False
             await self._async_cancel_move_task()
-            async with self._operation_lock:
+            async with self._control(self._operation_lock):
                 async with self._connection_lock:
                     await self._async_disconnect_client()
 
@@ -166,26 +211,26 @@ class LinakDpi1cClient:
         """Disconnect and keep automatic refreshes from reconnecting."""
         self._released = True
         self._invalidate_move_requests()
-        async with self._movement_lock:
+        async with self._control(self._movement_lock):
             self._move_restart_required = False
             self._move_restart_handshake_required = False
             await self._async_cancel_move_task()
-            async with self._operation_lock:
+            async with self._control(self._operation_lock):
                 self._released = True
                 async with self._connection_lock:
                     await self._async_disconnect_client()
 
     async def async_resume_connection(self) -> LinakDpi1cData:
         """Enable automatic reconnection and refresh the desk."""
-        async with self._movement_lock:
+        async with self._control(self._movement_lock):
             self._released = False
             return await self.async_refresh()
 
     async def async_refresh(self) -> LinakDpi1cData:
-        async with self._operation_lock:
+        async with self._control(self._operation_lock):
             if self._released:
                 raise LinakDpi1cError("Bluetooth connection is disabled")
-            client = await self._async_client()
+            client = await self._async_client(refreshing=True)
             try:
                 notifications_before_read = self._status_notification_count
                 status = await self._async_read_status_for_refresh(client)
@@ -214,6 +259,7 @@ class LinakDpi1cClient:
                 raise LinakDpi1cError(
                     "Failed to read desk status over Bluetooth"
                 ) from None
+            self._enable_error_feed(client)
         return self.data
 
     async def _async_read_status_for_refresh(self, client: BleakClient) -> bytearray:
@@ -236,7 +282,7 @@ class LinakDpi1cClient:
         self._move_request_generation += 1
         request_generation = self._move_request_generation
         self._interrupt_move_setup()
-        async with self._movement_lock:
+        async with self._control(self._movement_lock):
             if request_generation != self._move_request_generation:
                 return
 
@@ -310,7 +356,7 @@ class LinakDpi1cClient:
         try:
             self._cancel_status_resync(cancel_read=True)
             self._limit_refresh_read()
-            async with self._movement_lock:
+            async with self._control(self._movement_lock):
                 self._move_restart_required = False
                 self._move_restart_handshake_required = False
                 was_ble_move = self._is_move_task_active()
@@ -326,10 +372,11 @@ class LinakDpi1cClient:
                     self._status_predates_stop = True
         finally:
             self._stops_in_progress -= 1
+            self._resume_error_feed()
             self._reschedule_status_resync()
 
     async def async_save_preset(self, slot: int) -> None:
-        async with self._movement_lock:
+        async with self._control(self._movement_lock):
             height = self.data.height_cm
             if height is None:
                 raise LinakDpi1cError("Current height is unknown")
@@ -340,7 +387,7 @@ class LinakDpi1cClient:
             self._publish()
 
     async def async_delete_preset(self, slot: int) -> None:
-        async with self._movement_lock:
+        async with self._control(self._movement_lock):
             await self._write_config(command_delete_preset(slot))
             self._set_preset(slot, None)
             self._publish()
@@ -359,7 +406,7 @@ class LinakDpi1cClient:
 
     async def async_set_measured_height(self, height_cm: float) -> None:
         """Store the measured current desk height without applying it."""
-        async with self._movement_lock:
+        async with self._control(self._movement_lock):
             raw_height = self.data.raw_height
             if raw_height is None:
                 raise LinakDpi1cError("Current raw height is unknown")
@@ -369,7 +416,7 @@ class LinakDpi1cClient:
 
     async def async_apply_measured_height(self) -> None:
         """Apply the stored measured height to the desk's calibration."""
-        async with self._movement_lock:
+        async with self._control(self._movement_lock):
             if self._is_move_task_active() or self.data.moving:
                 raise LinakDpi1cError(
                     "Cannot apply measured height while the desk is moving"
@@ -426,7 +473,7 @@ class LinakDpi1cClient:
         self._publish()
         await self._write_config_if_connected(command_name_read())
 
-    async def _async_client(self) -> BleakClient:
+    async def _async_client(self, *, refreshing: bool = False) -> BleakClient:
         async with self._connection_lock:
             if self._client and self._client.is_connected:
                 return self._client
@@ -441,18 +488,45 @@ class LinakDpi1cClient:
                     "LINAK DPI1C desk is not available via a connectable Bluetooth adapter"
                 )
 
+            generation = object()
+
+            def disconnected(dropped: BleakClient) -> None:
+                if generation is self._connection_generation:
+                    self._disconnected_callback(dropped)
+
+            def current_session(
+                handler: Callable[[Any, bytearray], None],
+            ) -> Callable[[Any, bytearray], None]:
+                def notify(sender: Any, data: bytearray) -> None:
+                    if (
+                        generation is self._connection_generation
+                        and self._client is client
+                        and client.is_connected
+                    ):
+                        handler(sender, data)
+
+                return notify
+
             try:
                 client = await establish_connection(
                     BleakClient,
                     ble_device,
                     MODEL,
-                    disconnected_callback=self._disconnected_callback,
+                    disconnected_callback=disconnected,
                     **linak_connection_options(),
                 )
                 self.data.connected = False
+                if self._client is not None:
+                    # A replacement can arrive before the old disconnect callback.
+                    self._reset_observations()
+                self._connection_generation = generation
                 self._client = client
-                await client.start_notify(STATUS_CHAR_UUID, self._status_callback)
-                await client.start_notify(CONFIG_CHAR_UUID, self._config_callback)
+                await client.start_notify(
+                    STATUS_CHAR_UUID, current_session(self._status_callback)
+                )
+                await client.start_notify(
+                    CONFIG_CHAR_UUID, current_session(self._config_callback)
+                )
                 await client.write_gatt_char(
                     CONFIG_CHAR_UUID, command_name_read(), response=False
                 )
@@ -476,6 +550,9 @@ class LinakDpi1cClient:
                 await self._async_disconnect_client()
                 raise
             self.data.connected = True
+            if not refreshing:
+                # Command reconnects have no separate mandatory status read.
+                self._enable_error_feed(client)
             self._publish()
             return client
 
@@ -575,6 +652,7 @@ class LinakDpi1cClient:
         finally:
             if self._move_task is asyncio.current_task():
                 self._move_task = None
+                self._resume_error_feed()
                 self._reschedule_status_resync()
 
     def _move_completion_reason(self, target_cm: float) -> str | None:
@@ -647,7 +725,7 @@ class LinakDpi1cClient:
         await self._write(CONFIG_CHAR_UUID, payload)
 
     async def _write_config_if_connected(self, payload: bytes) -> None:
-        async with self._operation_lock:
+        async with self._control(self._operation_lock):
             client = self._client
             if client and client.is_connected:
                 await self._write_with_client(client, CONFIG_CHAR_UUID, payload)
@@ -656,7 +734,7 @@ class LinakDpi1cClient:
         await self._write(MOVE_CHAR_UUID, payload)
 
     async def _write(self, characteristic: str, payload: bytes) -> None:
-        async with self._operation_lock:
+        async with self._control(self._operation_lock):
             client = await self._async_client()
             await self._write_with_client(client, characteristic, payload)
 
@@ -673,6 +751,7 @@ class LinakDpi1cClient:
         """Disconnect the current client while the connection lock is held."""
         client = self._client
         self._client = None
+        self._reset_observations()
         if client:
             try:
                 await client.disconnect()
@@ -698,7 +777,7 @@ class LinakDpi1cClient:
         setup_interrupt: asyncio.Event,
     ) -> bool:
         """Write the first target only while its request is still current."""
-        async with self._operation_lock:
+        async with self._control(self._operation_lock):
             if self._move_setup_is_stale(request_generation, setup_interrupt):
                 return False
             client = await self._async_client()
@@ -789,7 +868,10 @@ class LinakDpi1cClient:
 
     def _set_height_base(self, base_height_cm: float) -> None:
         """Set the calibrated raw-height base and refresh derived display values."""
-        self.data.height_base_cm = round(base_height_cm, 2)
+        calibrated = round(base_height_cm, 2)
+        if self.data.height_base_cm != calibrated:
+            self.observations.reset_motion()
+        self.data.height_base_cm = calibrated
         self._refresh_preset_heights()
 
     def _refresh_preset_heights(self) -> None:
@@ -808,6 +890,7 @@ class LinakDpi1cClient:
         if self._client is not client:
             return
         self._client = None
+        self._reset_observations()
         if (
             self.data.connected
             and not self._released
@@ -876,9 +959,14 @@ class LinakDpi1cClient:
             self._handle_status(bytes(payload))
 
     def _handle_status(self, payload: bytes, *, notification: bool = False) -> None:
-        status = decode_status_notification(payload, self.data.height_base_cm)
+        try:
+            status = decode_status_notification(payload, self.data.height_base_cm)
+        except ValueError:
+            self.observations.reset_motion()
+            raise
         if notification:
             self._status_notification_count += 1
+            self.observations.status(status)
         self.data.height_cm = status.height_cm
         self.data.raw_height = status.raw_height
         self.data.speed = status.speed
@@ -902,6 +990,7 @@ class LinakDpi1cClient:
         if not status.moving and not self._is_move_task_active():
             self.data.target_height_cm = round(status.height_cm, 1)
         self._reschedule_status_resync()
+        self._resume_error_feed()
         self._publish()
 
     def _reschedule_status_resync(self) -> None:
@@ -947,7 +1036,7 @@ class LinakDpi1cClient:
 
     async def _async_resync_status(self) -> None:
         """Read the status characteristic once without reconnecting."""
-        async with self._operation_lock:
+        async with self._control(self._operation_lock):
             if not self.data.moving or self._is_move_task_active():
                 return
             client = self._client
