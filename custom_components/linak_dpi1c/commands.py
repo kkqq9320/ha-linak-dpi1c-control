@@ -13,6 +13,14 @@ from uuid import uuid4
 
 from .observations import Attribute, DeskEvent, DeskObservations
 
+STOP_PURPOSES = ("manual", "arrival", "timeout", "restart", "interrupted")
+STOP_PARTS = ("stop", "stop_target", "heartbeat")
+
+
+def write_name(purpose: str | None, part: str) -> str:
+    """Return the shared prefix for a write's result and timestamps."""
+    return f"{purpose}_{part}" if purpose else part
+
 
 @dataclass
 class Command:
@@ -44,8 +52,8 @@ class Command:
 
     def stop(self, purpose: str) -> None:
         self.stop_reason = purpose
-        for part in ("stop", "stop_target", "heartbeat"):
-            self.results[f"{purpose}_{part}_result"] = "not_attempted"
+        for part in STOP_PARTS:
+            self.results[f"{write_name(purpose, part)}_result"] = "not_attempted"
 
 
 @dataclass
@@ -229,7 +237,7 @@ class CommandTracker:
                     wire = "stop_target"
                 else:
                     purpose = None
-            part = f"{purpose}_{wire}" if purpose else wire
+            part = write_name(purpose, wire)
             attempt = _Evidence(
                 command, self._obs.now_ms(), self._obs.utcnow(), wire, purpose
             )
