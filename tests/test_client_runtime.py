@@ -3754,6 +3754,44 @@ class TargetGapTest(_CommandTestCase):
                     "not_attempted" if part == self.STOP else "cancelled",
                 )
 
+    async def test_target_gap_restart_after_stop(self):
+        for status in ("previous", "during_stop", "fresh", "failed_stop", "failed_end"):
+            with self.subTest(status=status):
+                self.reset_move()
+                await self.client.async_move_to_height(100)
+                self.client._status_callback(None, _status(2070, 1))
+
+                def stop(*args, **kwargs):
+                    if args == self.STOP and status == "during_stop":
+                        self.client._status_callback(None, _status(2080, 1))
+                    if (args, status) in (
+                        (self.STOP, "failed_stop"),
+                        (self.END, "failed_end"),
+                    ):
+                        raise client_module.BleakError()
+
+                self.ble.write_gatt_char.side_effect = stop
+                self.now += 200_000_000
+                await self.client._move_task
+                self.ble.write_gatt_char.side_effect = None
+                self.assertTrue(self.client.data.moving)
+                if status == "fresh":
+                    self.client._status_callback(None, _status(2090, 1))
+
+                await self.client.async_move_to_height(70)
+                expected = [self.TARGET, self.STOP]
+                if status != "failed_stop":
+                    expected.append(self.END)
+                if status == "previous":
+                    expected.append((self.MOVE, b"\xe8\x03"))
+                    self.assertTrue(self.client.data.moving)
+                    await self.client.async_stop()
+                    expected += [self.STOP, self.END]
+                    self.results("target_gap", "cancelled", "stopped")
+                else:
+                    self.results("target_gap", "physical_override")
+                self.assertEqual(self.wire(), expected)
+
     async def test_target_gap_stop_failure(self):
         for failure in ("stop", "end", "replace", "none"):
             with self.subTest(failure=failure):

@@ -771,14 +771,19 @@ class LinakDpi1cClient:
         command = self._commands.current()
         command.reason = "target_gap"
         command.stop("timeout")
+        prior_notifications = self._status_notification_count
+        stop_sent = False
         try:
             await self._async_stop_on_connection(move, delay=0.1)
+            stop_sent = True
         except (LinakDpi1cError, TimeoutError):
             _LOGGER.error("Failed to finish the delayed LINAK DPI1C movement")
         if not self._owns_move(move):
             return
         if self.data.moving:
             self._next_move_at = self.hass.loop.time() + MOVE_RESTART_DELAY
+            if stop_sent and self._status_notification_count == prior_notifications:
+                self._status_predates_stop = True
         elif self.data.height_cm is not None:
             self.data.target_height_cm = round(self.data.height_cm, 1)
             self._publish()
