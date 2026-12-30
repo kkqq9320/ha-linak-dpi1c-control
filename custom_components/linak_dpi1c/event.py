@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .activity import async_log_activity
+from .commands import STOP_PARTS, STOP_PURPOSES, write_name
 from .entity import LinakDpi1cEntity
 from .observations import DeskEvent
 from .protocol import (
@@ -25,6 +26,7 @@ from .protocol import (
     HEIGHT_TRAVEL_CM,
     error_meaning,
 )
+from .rollback import is_rollback_distance
 
 EVENTS = (
     ("last_error", "Last error", ["reported", "found_on_read"]),
@@ -33,8 +35,6 @@ EVENTS = (
     ("ha_motion_command", "HA motion command", ["requested", "sent", "finished"]),
 )
 _COMMANDS = ("height", "up", "down", "preset", "stop", "internal")
-_PURPOSES = ("manual", "arrival", "timeout", "restart", "interrupted")
-_PARTS = ("stop", "stop_target", "heartbeat")
 _RESULTS = ("not_attempted", "sent", "failed", "cancelled")
 _REASONS = (
     "arrived",
@@ -108,11 +108,14 @@ def _write_fields(fields: dict, expected: set[str], sent: bool) -> bool:
     if "stop_reason" in fields:
         expected.add("stop_reason")
         if (
-            fields["stop_reason"] not in _PURPOSES
+            fields["stop_reason"] not in STOP_PURPOSES
             or fields.get("write_type") == "target"
         ):
             return False
-    return fields.get("write_type") in ("target", *_PARTS) and fields.keys() == expected
+    return (
+        fields.get("write_type") in ("target", *STOP_PARTS)
+        and fields.keys() == expected
+    )
 
 
 def _rollback(fields: dict) -> bool:
@@ -132,7 +135,7 @@ def _rollback(fields: dict) -> bool:
         and _height(fields.get("peak_height_cm"))
         and _height(fields.get("stop_height_cm"))
         and type(distance) in (float, int)
-        and 3.5 <= distance <= 4.5
+        and is_rollback_distance(distance * HEIGHT_SCALE)
         and fields.get("stopped_at") == fields["observed_at"]
     ):
         return False
@@ -162,11 +165,11 @@ def _finished(fields: dict, expected: set[str]) -> bool:
     if count:
         expected.add("last_target_sent_at")
     writes = ["target"]
-    for purpose in _PURPOSES:
-        if f"{purpose}_stop_result" in fields:
-            writes.extend(f"{purpose}_{part}" for part in _PARTS)
+    for purpose in STOP_PURPOSES:
+        if f"{write_name(purpose, 'stop')}_result" in fields:
+            writes.extend(write_name(purpose, part) for part in STOP_PARTS)
     # Standalone internal writes can have no stop purpose.
-    writes.extend(part for part in _PARTS if f"{part}_result" in fields)
+    writes.extend(part for part in STOP_PARTS if f"{part}_result" in fields)
     for part in writes:
         result = fields.get(f"{part}_result")
         if result not in _RESULTS:

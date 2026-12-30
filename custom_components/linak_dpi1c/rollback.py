@@ -12,6 +12,11 @@ _MIN_RETURN_RAW = 350
 _MAX_RETURN_RAW = 450
 
 
+def is_rollback_distance(distance_raw: float) -> bool:
+    """Check the raw return distance without rounding fractional units."""
+    return _MIN_RETURN_RAW <= distance_raw <= _MAX_RETURN_RAW
+
+
 @dataclass(frozen=True)
 class Rollback:
     """One completed candidate, in monotonic milliseconds and 0.01 cm."""
@@ -60,7 +65,7 @@ class RollbackDetector:
             self._movement = None
             if not sign and now_ms - reversal <= _MAX_RETURN_MS:
                 distance = (move.peak_raw - raw_height) * move.sign
-                if _MIN_RETURN_RAW <= distance <= _MAX_RETURN_RAW:
+                if is_rollback_distance(distance):
                     return Rollback(
                         move.start_ms,
                         reversal,
