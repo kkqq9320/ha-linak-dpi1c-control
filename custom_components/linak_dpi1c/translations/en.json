@@ -320,6 +320,54 @@
       }
     },
     "sensor": {
+      "bluetooth_receipt": {
+        "name": "Bluetooth receipt",
+        "state_attributes": {
+          "observed_at": {
+            "name": "Received at"
+          },
+          "connection": {
+            "name": "Connection number"
+          },
+          "source": {
+            "name": "Source",
+            "state": {
+              "notification": "Status notification",
+              "refresh": "Status refresh",
+              "resync": "Status resync",
+              "calibration": "Calibration",
+              "preset": "Preset"
+            }
+          },
+          "result": {
+            "name": "Status handling",
+            "state": {
+              "applied": "Applied",
+              "invalid": "Invalid",
+              "superseded": "Newer notification applied",
+              "moving": "HA move active"
+            }
+          },
+          "height_base_cm": {
+            "name": "Height base (cm)"
+          },
+          "length": {
+            "name": "Length (bytes)"
+          },
+          "hex_value": {
+            "name": "Status bytes (hex)"
+          },
+          "omitted": {
+            "name": "Bytes omitted"
+          },
+          "preset_slot": {
+            "name": "Preset slot"
+          },
+          "startup_dropped": {
+            "name": "Receipts dropped at startup"
+          }
+        }
+      },
       "current_error": {
         "name": "Current error",
         "state": {"no_error": "No error"},

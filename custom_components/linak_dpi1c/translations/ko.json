@@ -276,6 +276,54 @@
       }
     },
     "sensor": {
+      "bluetooth_receipt": {
+        "name": "블루투스 수신",
+        "state_attributes": {
+          "observed_at": {
+            "name": "수신 시각"
+          },
+          "connection": {
+            "name": "연결 번호"
+          },
+          "source": {
+            "name": "수신 경로",
+            "state": {
+              "notification": "상태 알림",
+              "refresh": "상태 조회",
+              "resync": "상태 재조회",
+              "calibration": "높이 보정",
+              "preset": "프리셋"
+            }
+          },
+          "result": {
+            "name": "상태 처리 결과",
+            "state": {
+              "applied": "적용함",
+              "invalid": "잘못된 값",
+              "superseded": "더 최근 알림을 적용함",
+              "moving": "HA 이동 중"
+            }
+          },
+          "height_base_cm": {
+            "name": "높이 기준 (cm)"
+          },
+          "length": {
+            "name": "길이 (바이트)"
+          },
+          "hex_value": {
+            "name": "상태 원본 (16진수)"
+          },
+          "omitted": {
+            "name": "원본 생략"
+          },
+          "preset_slot": {
+            "name": "프리셋 번호"
+          },
+          "startup_dropped": {
+            "name": "시작 중 누락 건수"
+          }
+        }
+      },
       "current_error": {
         "name": "현재 오류",
         "state": {"no_error": "오류 없음"},
