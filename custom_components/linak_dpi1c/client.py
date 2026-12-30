@@ -40,6 +40,7 @@ from .protocol import (
     KEYLOCK_MODES,
     MOVE_CHAR_UUID,
     STATUS_CHAR_UUID,
+    DeskStatus,
     cm_to_raw,
     command_current_height_read,
     command_delete_preset,
@@ -134,6 +135,44 @@ class _Move:
         )
 
 
+@dataclass
+class _PendingTarget:
+    """Keep a completion seen after the restart delay, through the first write."""
+
+    target_cm: float
+    request_generation: int
+    move: _Move | None = None
+    reason: str | None = None
+    status: DeskStatus | None = None
+
+    def bind(self, client: BleakClient, generation: object | None) -> _Move:
+        if self.move is None:
+            self.move = _Move(client, generation, self.request_generation)
+        return self.move
+
+    def observe(self, status: DeskStatus, reason: str | None) -> None:
+        if reason is None or self.reason == "physical_override":
+            return
+        self.status = status
+        self.reason = reason
+
+    def recalibrate(self, base_cm: float) -> None:
+        """A status during connection setup may have used a provisional base."""
+        if (
+            self.status is None
+            or self.move is None
+            or self.move.last_target_ns is not None
+        ):
+            return
+        height = raw_to_cm(self.status.raw_height, base_cm)
+        if not (
+            has_arrived_at_target(height, self.target_cm, self.status.speed)
+            or is_opposing_physical_motion(height, self.target_cm, self.status.speed)
+        ):
+            self.status = None
+            self.reason = None
+
+
 class LinakDpi1cClient:
     def __init__(
         self,
@@ -159,6 +198,7 @@ class LinakDpi1cClient:
         self._movement_lock = asyncio.Lock()
         self._move_task: asyncio.Task[None] | None = None
         self._active_move: _Move | None = None
+        self._pending_target: _PendingTarget | None = None
         self._move_request_generation = 0
         self._queued_requests: dict[int, asyncio.Event] = {}
         self._move_setup_interrupt: asyncio.Event | None = None
@@ -340,14 +380,6 @@ class LinakDpi1cClient:
                         return
                     if self._move_setup_is_stale(request_generation, setup_interrupt):
                         return
-
-                completion_reason = self._move_completion_reason(target)
-                if completion_reason is not None:
-                    command.reason = completion_reason
-                    self._move_restart_required = False
-                    if completion_reason == "arrived":
-                        await self._write_arrival_stop()
-                    return
 
                 move = await self._async_write_setup_target(
                     target, request_generation, setup_interrupt
@@ -556,6 +588,8 @@ class LinakDpi1cClient:
                     self._reset_observations()
                 self._connection_generation = generation
                 self._client = client
+                if self._pending_target is not None:
+                    self._pending_target.bind(client, generation)
                 await client.start_notify(
                     STATUS_CHAR_UUID, current_session(self._status_callback)
                 )
@@ -733,31 +767,34 @@ class LinakDpi1cClient:
 
         speed = self.data.speed
         if has_arrived_at_target(current_height, target_cm, speed):
-            self._set_stopped()
-            self.data.target_height_cm = round(current_height, 1)
-            self._publish()
             return "arrived"
 
         if is_opposing_physical_motion(current_height, target_cm, speed):
-            _LOGGER.warning(
-                "Physical desk control detected while moving to %.1f cm; aborting HA movement at %.1f cm",
-                target_cm,
-                current_height,
-            )
-            self.data.target_height_cm = round(current_height, 1)
-            self._publish()
             return "physical_override"
 
         return None
 
-    async def _async_finish_if_complete(self, move: _Move, target_cm: float) -> bool:
-        """Check the latest status under the operation lock before a target write."""
-        reason = self._move_completion_reason(target_cm)
+    async def _async_finish_if_complete(
+        self, move: _Move | None, target_cm: float, observed: str | None = None
+    ) -> bool:
+        """A past arrival retires the target, but only a current one needs a stop."""
+        current = self._move_completion_reason(target_cm)
+        reason = observed or current
         if reason is None:
             return False
         command = self._commands.current()
         command.reason = reason
-        if reason == "arrived":
+        if reason == "physical_override":
+            _LOGGER.warning(
+                "Physical desk control interrupted HA movement to %.1f cm",
+                target_cm,
+            )
+        elif current == "arrived":
+            self._set_stopped()
+        if self.data.height_cm is not None:
+            self.data.target_height_cm = round(self.data.height_cm, 1)
+            self._publish()
+        if reason == current == "arrived" and move is not None:
             command.stop("arrival")
             await self._async_stop_on_connection(move, delay=0)
         return True
@@ -819,13 +856,6 @@ class LinakDpi1cClient:
             if self.data.height_cm is not None:
                 self.data.target_height_cm = round(self.data.height_cm, 1)
             self._publish()
-
-    async def _write_arrival_stop(self) -> None:
-        with self._commands.request("internal") as command:
-            command.reason = "arrived"
-            command.stop("arrival")
-            await self._write_ctrl(command_stop())
-            await self._write_move(command_heartbeat())
 
     def _set_stopped(self) -> None:
         self.data.speed = 0.0
@@ -916,33 +946,74 @@ class LinakDpi1cClient:
         setup_interrupt: asyncio.Event,
     ) -> _Move | None:
         """Write the first target only while its request is still current."""
-        payload = command_target_height(target_cm, self.data.height_base_cm)
-        with self._commands.request("internal") as command:
-            async with self._control(self._operation_lock):
-                if self._move_setup_is_stale(request_generation, setup_interrupt):
-                    return None
-                client = await self._async_client()
-                if self._move_setup_is_stale(request_generation, setup_interrupt):
-                    return None
-
-                move = _Move(client, self._connection_generation, request_generation)
-                if await self._async_finish_if_complete(move, target_cm):
-                    self._move_restart_required = False
-                    return None
-
-                await self._async_write_target(move, payload)
-                if not self._move_setup_is_stale(request_generation, setup_interrupt):
-                    return move
-
-                self._move_restart_required = True
-                self._move_restart_handshake_required = True
-                command.stop("interrupted")
-                await self._write_with_client(client, CTRL_CHAR_UUID, command_stop())
-                await asyncio.sleep(STOP_TO_HEARTBEAT_DELAY)
-                await self._write_with_client(client, MOVE_CHAR_UUID, command_heartbeat())
-                self._move_restart_handshake_required = False
-                self._set_stopped()
+        pending = _PendingTarget(target_cm, request_generation)
+        if self._client is not None and self._client.is_connected:
+            pending.bind(self._client, self._connection_generation)
+        pending.reason = self._move_completion_reason(target_cm)
+        with self._commands.request("internal"):
+            if pending.reason == "physical_override" or (
+                pending.reason == "arrived" and pending.move is None
+            ):
+                self._move_restart_required = False
+                await self._async_finish_if_complete(None, target_cm, pending.reason)
                 return None
+
+            self._pending_target = pending
+            try:
+                async with self._control(self._operation_lock):
+                    return await self._async_start_move(pending, setup_interrupt)
+            finally:
+                self._pending_target = None
+
+    async def _async_start_move(
+        self, pending: _PendingTarget, setup_interrupt: asyncio.Event
+    ) -> _Move | None:
+        """Stay on the first available connection, including during setup."""
+        command = self._commands.current()
+        generation = pending.request_generation
+        target_cm = pending.target_cm
+        if self._move_setup_is_stale(generation, setup_interrupt):
+            return None
+        move = pending.move
+        if move is None:
+            client = await self._async_client()
+            move = pending.bind(client, self._connection_generation)
+            if self._move_setup_is_stale(generation, setup_interrupt):
+                return None
+
+        if not self._same_move_connection(move):
+            command.reason = "disconnected"
+            return None
+        if await self._async_finish_if_complete(move, target_cm, pending.reason):
+            self._move_restart_required = False
+            return None
+
+        payload = command_target_height(target_cm, self.data.height_base_cm)
+        await self._async_write_target(move, payload)
+        if not self._same_move_connection(move):
+            command.reason = "disconnected"
+            return None
+        stale = self._move_setup_is_stale(generation, setup_interrupt)
+        if pending.reason is not None:
+            if not stale:
+                await self._async_finish_if_complete(move, target_cm, pending.reason)
+            self._move_restart_required = False
+            return None
+        if not stale:
+            return move
+
+        self._move_restart_required = True
+        self._move_restart_handshake_required = True
+        command.stop("interrupted")
+        await self._write_with_client(move.client, CTRL_CHAR_UUID, command_stop())
+        await asyncio.sleep(STOP_TO_HEARTBEAT_DELAY)
+        if self._same_move_connection(move):
+            await self._write_with_client(
+                move.client, MOVE_CHAR_UUID, command_heartbeat()
+            )
+            self._move_restart_handshake_required = False
+            self._set_stopped()
+        return None
 
     def _remaining_move_restart_delay(self) -> float:
         """Return how long the controller still ignores a new target."""
@@ -1032,6 +1103,8 @@ class LinakDpi1cClient:
         """Set the calibrated raw-height base and refresh derived display values."""
         calibrated = round(base_height_cm, 2)
         if self.data.height_base_cm != calibrated:
+            if self._pending_target is not None:
+                self._pending_target.recalibrate(calibrated)
             self.observations.reset_motion()
         self.data.height_base_cm = calibrated
         self._refresh_preset_heights()
@@ -1135,6 +1208,9 @@ class LinakDpi1cClient:
         self._status_predates_stop = False
         self._set_moving(status.moving, MOVE_SETTLE_DELAY)
         self.data.direction = status.direction
+        pending = self._pending_target
+        if pending and pending.move and self._owns_move(pending.move):
+            pending.observe(status, self._move_completion_reason(pending.target_cm))
         if (
             self._is_move_task_active()
             and self.data.target_height_cm is not None

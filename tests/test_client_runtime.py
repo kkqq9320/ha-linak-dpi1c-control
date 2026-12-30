@@ -1051,7 +1051,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         write = AsyncMock(side_effect=write_gatt_char)
         client._client = SimpleNamespace(is_connected=True, write_gatt_char=write)
-        del client._write_ctrl
+        del client._write_ctrl, client._write_move
         self.addAsyncCleanup(client._async_cancel_move_task)
         save = asyncio.create_task(client.async_save_preset(0))
         await asyncio.wait_for(write_started.wait(), timeout=0.2)
@@ -1066,6 +1066,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             [
                 (client_module.CONFIG_CHAR_UUID, bytes.fromhex("7f99800001019411")),
                 (client_module.CTRL_CHAR_UUID, bytes.fromhex("ff00")),
+                (client_module.MOVE_CHAR_UUID, bytes.fromhex("0180")),
             ],
         )
 
@@ -3268,7 +3269,9 @@ class CommandRuntimeTest(_CommandTestCase):
         (move,) = self.results("communication_failure")
         self.assertEqual(move["transmission"], "not_attempted")
         self.ble.is_connected = True
-        await self.client._write_arrival_stop()
+        await self.client._async_write_setup_target(
+            80, self.client._move_request_generation, asyncio.Event()
+        )
         self.assertEqual(len(self.stages("requested")), 1)
         internal = self.stages("finished")[1]
         self.assertEqual(internal["command_type"], "internal")
@@ -3844,8 +3847,19 @@ class TargetGapTest(_CommandTestCase):
 
     async def test_target_gap_restart_waiting_for_status_read(self):
         client = self.client
-        for reason in ("physical_override", "arrived"):
-            with self.subTest(reason=reason):
+        for updates, reason in (
+            ([], "arrived"),  # The read itself reports arrival.
+            ([(2123, 1)], "physical_override"),
+            (
+                [(2110, 1), (2120, 1), (2130, 1), (2140, 1), (2150, 0)],
+                "physical_override",
+            ),
+            ([(1000, 0), (950, 0)], "arrived"),
+            ([(1000, 0), (1150, -1)], "arrived"),
+            ([(1000, 0), (1150, 1)], "physical_override"),
+            ([(1900, -1), (1850, 0)], None),
+        ):
+            with self.subTest(updates=updates):
                 self.reset_move()
                 await client.async_move_to_height(100)
                 client._status_callback(None, _status(2100, 1))
@@ -3856,8 +3870,8 @@ class TargetGapTest(_CommandTestCase):
                     self.assertEqual(uuid, client_module.STATUS_CHAR_UUID)
                     # Let setup reach the operation lock before the read returns.
                     await self.yield_once(0)
-                    if reason == "physical_override":
-                        client._status_callback(None, _status(2123, 1))
+                    for raw, direction in updates:
+                        client._status_callback(None, _status(raw, direction))
                     return _status(1000, 0)
 
                 self.ble.read_gatt_char = AsyncMock(side_effect=read)
@@ -3866,20 +3880,34 @@ class TargetGapTest(_CommandTestCase):
                     await asyncio.gather(
                         client._async_resync_status(), client.async_move_to_height(70)
                     )
-                    if client._move_task:
-                        await client._move_task
 
                 self.ble.read_gatt_char.assert_awaited_once()
-                tail = [self.STOP, self.END] if reason == "arrived" else []
-                self.assertEqual(self.wire(), [self.TARGET, self.STOP, self.END] + tail)
+                prefix = [self.TARGET, self.STOP, self.END]
+                if reason is None:
+                    self.assertEqual(
+                        self.wire()[:4], prefix + [(self.MOVE, b"\xe8\x03")]
+                    )
+                    await client.async_stop()
+                    self.results("target_gap", "cancelled", "stopped")
+                    continue
+                self.assertIsNone(client._move_task)
+                self.assertEqual(
+                    self.wire(), prefix if updates else prefix + [self.STOP, self.END]
+                )
                 _, new = self.results("target_gap", reason)
                 self.assertEqual(new["target_count"], 0)
                 self.assertEqual(new["target_result"], "not_attempted")
-                if reason == "arrived":
+                if not updates:
                     self.assertEqual(new["arrival_stop_result"], "sent")
                     self.assertEqual(new["arrival_heartbeat_result"], "sent")
                 else:
-                    self.assertTrue(client.data.moving)
+                    raw, direction = updates[-1]
+                    self.assertEqual(client.data.moving, bool(direction))
+                    self.assertEqual(client.data.height_cm, 60 + raw / 100)
+                    if not direction:
+                        self.assertEqual(
+                            client.data.target_height_cm, client.data.height_cm
+                        )
                     self.assertEqual(new["transmission"], "not_attempted")
 
     async def test_target_gap_first_target_rechecks_status_after_connect(self):
@@ -3898,7 +3926,9 @@ class TargetGapTest(_CommandTestCase):
         ) as connect:
             await client.async_move_to_height(70)
             replacement.is_connected = False
-            # An override already known at setup must not initiate a reconnect.
+            # A known override or arrival must not initiate a reconnect.
+            await client.async_move_to_height(70)
+            client._status_callback(None, _status(1000, 0))
             await client.async_move_to_height(70)
             connect.assert_awaited_once()
         self.assertTrue(
@@ -3907,7 +3937,169 @@ class TargetGapTest(_CommandTestCase):
                 for call in replacement.write_gatt_char.await_args_list
             )
         )
-        self.results("physical_override", "physical_override")
+        self.results("physical_override", "physical_override", "arrived")
+
+    async def test_target_gap_first_target_during_connection_setup(self):
+        client = self.client
+        client._async_ble_device = AsyncMock(return_value=object())
+        for status, reason in (
+            ((2123, 1), "physical_override"),
+            ((1000, 0), "arrived"),
+        ):
+            with self.subTest(status=status):
+                self.reset_move()
+                self.ble.is_connected = False
+                replacement = _DiagnosticBle()
+
+                def configure(*args, **kwargs):
+                    if args[1] == client_module.command_name_read():
+                        replacement.status(*status)
+                        replacement.status(2000, 0)
+
+                replacement.write_gatt_char.side_effect = configure
+                with patch.object(
+                    client_module, "establish_connection", return_value=replacement
+                ):
+                    await client.async_move_to_height(70)
+                self.assertTrue(
+                    all(
+                        call.args[0] == client_module.CONFIG_CHAR_UUID
+                        for call in replacement.write_gatt_char.await_args_list
+                    )
+                )
+                (move,) = self.results(reason)
+                self.assertEqual(move["target_count"], 0)
+                replacement.write_gatt_char.reset_mock(side_effect=True)
+                await client.async_move_to_height(70)
+                replacement.write_gatt_char.assert_awaited_once_with(
+                    self.MOVE, b"\xe8\x03", response=False
+                )
+                await client.async_disconnect()
+                self.results(reason, "disconnected")
+
+    async def test_target_gap_first_target_in_flight(self):
+        client = self.client
+        for delay in (0.1, 0.25):
+            with self.subTest(delay=delay):
+                self.reset_move()
+
+                async def delayed(*args, **kwargs):
+                    if args != self.TARGET:
+                        return
+                    client._status_callback(None, _status(1900, -1))
+                    client._status_callback(None, _status(1850, 0))
+                    await asyncio.sleep(delay)
+
+                self.ble.write_gatt_char.side_effect = delayed
+                await client.async_move_to_height(100)
+                if client._move_task:
+                    await client._move_task
+                self.assertEqual(self.wire(), [self.TARGET])
+                (move,) = self.results("physical_override")
+                self.assertEqual(move["target_count"], 1)
+                self.assertEqual(client.data.target_height_cm, 78.5)
+
+    async def test_target_gap_first_target_failure_does_not_affect_retry(self):
+        client = self.client
+
+        def fail(*args, **kwargs):
+            if args == self.TARGET:
+                client._status_callback(None, _status(1900, -1))
+                client._status_callback(None, _status(1850, 0))
+                raise client_module.BleakError()
+
+        self.ble.write_gatt_char.side_effect = fail
+        with self.assertRaises(HomeAssistantError):
+            await client.async_move_to_height(100)
+        self.ble.write_gatt_char.side_effect = None
+        await client.async_move_to_height(100)
+        await client.async_stop()
+        self.assertEqual(self.wire(), [self.TARGET, self.TARGET, self.STOP, self.END])
+        self.results("unknown", "cancelled", "stopped")
+
+    async def test_target_gap_first_target_connection_lost_while_waiting(self):
+        client = self.client
+        client._async_ble_device = AsyncMock(return_value=object())
+        for change in ("drop", "replace", "session"):
+            with self.subTest(change=change):
+                self.reset_move()
+                replacement = _fake_ble_client()
+                async with client._operation_lock:
+                    setup = asyncio.create_task(client.async_move_to_height(100))
+                    await self.yield_once(0)
+                    if change == "drop":
+                        client._disconnected_callback(self.ble)
+                    elif change == "replace":
+                        client._client = replacement
+                    else:
+                        client._connection_generation = object()
+                with patch.object(
+                    client_module, "establish_connection", return_value=replacement
+                ) as connect:
+                    await setup
+                    connect.assert_not_awaited()
+                replacement.write_gatt_char.assert_not_awaited()
+                self.assertEqual(self.wire(), [])
+                self.results("disconnected")
+
+    async def test_target_gap_first_target_rechecks_calibration(self):
+        client = self.client
+        async with client._operation_lock:
+            setup = asyncio.create_task(client.async_move_to_height(100))
+            await self.yield_once(0)
+            client._status_callback(None, _status(4000, 0))
+            # The status preceded the controller's reply with the actual base.
+            client._config_callback(None, bytearray.fromhex("0103016419"))
+            client._status_callback(None, _status(4050, 0))
+        await setup
+        self.assertEqual(self.wire(), [(self.MOVE, (3500).to_bytes(2, "little"))])
+        await client.async_stop()
+        self.results("cancelled", "stopped")
+
+    async def test_target_gap_first_target_interrupted(self):
+        client = self.client
+        for action in ("cancel", "replace", "stop", "release"):
+            with self.subTest(action=action):
+                self.reset_move()
+                async with client._operation_lock:
+                    setup = asyncio.create_task(client.async_move_to_height(100))
+                    await self.yield_once(0)
+                    client._status_callback(None, _status(4000, 0))
+                    client._status_callback(None, _status(2000, 0))
+                    if action == "cancel":
+                        setup.cancel()
+                    else:
+                        interrupt = {
+                            "replace": lambda: client.async_move_to_height(100),
+                            "stop": client.async_stop,
+                            "release": client.async_release_connection,
+                        }[action]
+                        request = asyncio.create_task(interrupt())
+                        await self.yield_once(0)
+                if action == "cancel":
+                    with self.assertRaises(asyncio.CancelledError):
+                        await setup
+                    self.results("cancelled")
+                else:
+                    await asyncio.gather(setup, request)
+                if action == "stop":
+                    self.assertEqual(
+                        self.wire(), [self.STOP, (self.MOVE, b"\xd0\x07"), self.END]
+                    )
+                    self.results("replaced", "stopped")
+                elif action == "release":
+                    self.assertEqual(self.wire(), [])
+                    self.results("replaced")
+                else:
+                    if action == "cancel":
+                        await client.async_move_to_height(100)
+                    self.assertEqual(self.wire()[0], self.TARGET)
+                    await client.async_stop()
+                    self.results(
+                        "cancelled" if action == "cancel" else "replaced",
+                        "cancelled",
+                        "stopped",
+                    )
 
     async def test_target_gap_restart_after_stop(self):
         for status in ("previous", "during_stop", "fresh", "failed_stop", "failed_end"):
