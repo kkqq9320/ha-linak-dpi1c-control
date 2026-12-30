@@ -124,6 +124,7 @@ class _Move:
     connection_generation: object | None
     request_generation: int
     last_target_ns: int | None = None
+    gap_detected: bool = False
 
     def expired(self, now_ns: int) -> bool:
         return (
@@ -652,6 +653,18 @@ class LinakDpi1cClient:
                     self._active_move = None
                     self._resume_error_feed()
                     self._reschedule_status_resync()
+                # A stop can clear the task before cancellation, or a queued
+                # request can fail after the last stationary status arrived.
+                if (
+                    move.gap_detected
+                    and self._move_task is None
+                    and self._same_move_connection(move)
+                    and not self.data.moving
+                    and self.data.height_cm is not None
+                    and self.data.target_height_cm == round(target_cm, 1)
+                ):
+                    self.data.target_height_cm = round(self.data.height_cm, 1)
+                    self._publish()
 
     async def _async_run_move(self, target_cm: float, move: _Move) -> None:
         command = self._commands.current()
@@ -773,6 +786,7 @@ class LinakDpi1cClient:
             await self._write_with_client(move.client, MOVE_CHAR_UUID, command_heartbeat())
 
     async def _async_expire_target(self, move: _Move) -> None:
+        move.gap_detected = True
         command = self._commands.current()
         command.reason = "target_gap"
         command.stop("timeout")
@@ -783,15 +797,10 @@ class LinakDpi1cClient:
             stop_sent = True
         except (LinakDpi1cError, TimeoutError):
             _LOGGER.error("Failed to finish the delayed LINAK DPI1C movement")
-        if not self._owns_move(move):
-            return
-        if self.data.moving:
+        if self._owns_move(move) and self.data.moving:
             self._next_move_at = self.hass.loop.time() + MOVE_RESTART_DELAY
             if stop_sent and self._status_notification_count == prior_notifications:
                 self._status_predates_stop = True
-        elif self.data.height_cm is not None:
-            self.data.target_height_cm = round(self.data.height_cm, 1)
-            self._publish()
 
     async def _async_abort_move(self, move: _Move, message: str, target_cm: float) -> None:
         """Stop a movement that exceeded a safety limit."""

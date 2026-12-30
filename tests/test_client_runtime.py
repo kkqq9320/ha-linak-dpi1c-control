@@ -3752,6 +3752,96 @@ class TargetGapTest(_CommandTestCase):
                     "not_attempted" if part == self.STOP else "cancelled",
                 )
 
+    async def _pause_after_expiry_stop(self):
+        """Hold the expired move between its stop write and heartbeat."""
+        client = self.client
+        published = []
+        client._data_callback = lambda data: published.append(
+            (data.height_cm, data.target_height_cm, data.moving)
+        )
+        paused = asyncio.Event()
+        release = asyncio.Event()
+
+        async def pause(delay):
+            if delay == 0.1:
+                paused.set()
+                await release.wait()
+            else:
+                await self.sleep(delay)
+
+        with patch.object(asyncio, "sleep", pause):
+            await client.async_move_to_height(100)
+            client._status_callback(None, _status(2100, 1))
+            self.now += 200_000_000
+            await asyncio.wait_for(paused.wait(), 1)
+        self.assertEqual(self.wire(), [self.TARGET, self.STOP])
+        return release, published
+
+    async def test_target_gap_stopped_height_during_handoff(self):
+        client = self.client
+        for action in ("stop", "delete", "delete_late_status"):
+            with self.subTest(action=action):
+                self.reset_move()
+                client._set_preset(0, 3400)
+                release, published = await self._pause_after_expiry_stop()
+                old = client._move_task
+                if action != "delete_late_status":
+                    client._status_callback(None, _status(2123, 0))
+
+                async with asyncio.timeout(1):
+                    if action == "stop":
+                        await client.async_stop()
+                    else:
+                        async with client._movement_lock:
+                            request = asyncio.create_task(client.async_move_to_preset(0))
+                            await self.yield_once(0)
+                            client._set_preset(0, None)
+                            release.set()
+                            await self.yield_once(0)
+                            if action == "delete_late_status":
+                                client._status_callback(None, _status(2123, 0))
+                        with self.assertRaisesRegex(HomeAssistantError, "not loaded"):
+                            await request
+                        await old
+                        await self.yield_once(0)  # Run the move's completion callback.
+
+                self.assertEqual(published[-1], (81.23, 81.2, False))
+                self.assertEqual(client.data.target_height_cm, 81.2)
+                tail = [self.STOP, self.END] if action == "stop" else []
+                self.assertEqual(self.wire(), [self.TARGET, self.STOP] + tail)
+                result, _ = self.results(
+                    "target_gap", "stopped" if action == "stop" else "not_sent"
+                )
+                self.assertEqual(result["timeout_stop_result"], "sent")
+                self.assertEqual(result["timeout_heartbeat_result"], "not_attempted")
+                self.assertEqual(result["transmission"], "sent")
+
+    async def test_target_gap_stopped_height_preserves_new_target(self):
+        client = self.client
+        for action in ("replace", "session"):
+            with self.subTest(action=action):
+                self.reset_move()
+                release, published = await self._pause_after_expiry_stop()
+                client._status_callback(None, _status(2123, 0))
+                async with asyncio.timeout(1):
+                    if action == "replace":
+                        await client.async_move_to_height(94)
+                        await client.async_stop()
+                        self.results("target_gap", "cancelled", "stopped")
+                        expected = 94
+                    else:
+                        # A new session can have the same numerical target.
+                        client._connection_generation = object()
+                        before = len(published)
+                        release.set()
+                        await client._move_task
+                        self.results("target_gap")
+                        self.assertEqual(self.wire(), [self.TARGET, self.STOP])
+                        self.assertEqual(len(published), before)
+                        expected = 100
+                self.assertEqual(published[-1], (81.23, expected, False))
+                self.assertEqual(client.data.target_height_cm, expected)
+
     async def test_target_gap_restart_waiting_for_status_read(self):
         client = self.client
         for reason in ("physical_override", "arrived"):
