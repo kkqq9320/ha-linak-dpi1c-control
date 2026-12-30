@@ -55,7 +55,305 @@
       "keylock_mode": { "name": "Keylock mode" },
       "keylock_timeout": { "name": "Keylock timeout" }
     },
+    "event": {
+      "last_error": {
+        "name": "Last error",
+        "state_attributes": {
+          "event_type": {"name": "Event type", "state": {"reported": "Reported by desk", "found_on_read": "Found on connection"}},
+          "observed_at": {"name": "Observed at (UTC)"},
+          "code": {"name": "Error code"},
+          "meaning": {
+            "name": "Meaning",
+            "state": {
+              "position_unknown": "Position unknown",
+              "overload_up": "Overload while rising",
+              "overload_down": "Overload while lowering",
+              "internal_communication": "Internal communication conflict",
+              "anti_collision_channel_1": "Anti-collision triggered on channel 1",
+              "anti_collision_channel_2": "Anti-collision triggered on channel 2",
+              "anti_collision_channel_3": "Anti-collision triggered on channel 3",
+              "anti_collision_channel_4": "Anti-collision triggered on channel 4",
+              "unknown": "Meaning unknown"
+            }
+          }
+        }
+      },
+      "unparsed_signal": {
+        "name": "Unparsed signal",
+        "state_attributes": {
+          "event_type": {"name": "Event type", "state": {"unparsed": "Unparsed", "oversize": "Oversized"}},
+          "observed_at": {"name": "Observed at (UTC)"},
+          "hex_value": {"name": "Signal (hex)"},
+          "length": {"name": "Length (bytes)"}
+        }
+      },
+      "suspected_rollback": {
+        "name": "Suspected anti-collision reversal",
+        "state_attributes": {
+          "event_type": {"name": "Event type", "state": {"suspected": "Suspected reversal"}},
+          "observed_at": {"name": "Observed at (UTC)"},
+          "reversed_at": {"name": "Reversal time (UTC)"},
+          "stopped_at": {"name": "Stop time (UTC)"},
+          "direction": {"name": "Original direction", "state": {"up": "After rising", "down": "After lowering"}},
+          "peak_height_cm": {"name": "Height at reversal (cm)"},
+          "stop_height_cm": {"name": "Height at rest (cm)"},
+          "distance_cm": {"name": "Return distance (cm)"},
+          "command_overlap": {
+            "name": "Nearby HA command",
+            "state": {
+              "sent": "HA command sent",
+              "requested": "HA request only",
+              "uncertain": "HA transmission uncertain",
+              "unknown": "HA command history incomplete",
+              "none": "No HA command recorded"
+            }
+          },
+          "command_type": {
+            "name": "Command",
+            "state": {
+              "up": "Move up",
+              "down": "Move down",
+              "height": "Set height",
+              "preset": "Preset",
+              "stop": "Stop",
+              "internal": "Internal command"
+            }
+          },
+          "request_id": {"name": "Request ID"},
+          "requested_at": {"name": "Requested at (UTC)"},
+          "write_type": {
+            "name": "Transmission type",
+            "state": {"target": "Height target", "stop": "Stop", "stop_target": "Stop target", "heartbeat": "End signal"}
+          },
+          "stop_reason": {
+            "name": "Stop purpose",
+            "state": {
+              "manual": "Stop request",
+              "restart": "Stop before restart",
+              "interrupted": "Stop after interruption",
+              "arrival": "Stop at target",
+              "timeout": "Stop on timeout"
+            }
+          },
+          "attempted_at": {"name": "Attempted at (UTC)"},
+          "sent_at": {"name": "Sent at (UTC)"}
+        }
+      },
+      "ha_motion_command": {
+        "name": "HA motion command",
+        "state_attributes": {
+          "event_type": {
+            "name": "Event type",
+            "state": {"requested": "Requested", "sent": "Sent to Bluetooth", "finished": "Finished"}
+          },
+          "observed_at": {"name": "Observed at (UTC)"},
+          "command_type": {
+            "name": "Command",
+            "state": {
+              "up": "Move up",
+              "down": "Move down",
+              "height": "Set height",
+              "preset": "Preset",
+              "stop": "Stop",
+              "internal": "Internal command"
+            }
+          },
+          "request_id": {"name": "Request ID"},
+          "requested_at": {"name": "Requested at (UTC)"},
+          "write_type": {
+            "name": "Transmission type",
+            "state": {"target": "Height target", "stop": "Stop", "stop_target": "Stop target", "heartbeat": "End signal"}
+          },
+          "stop_reason": {
+            "name": "Stop purpose",
+            "state": {
+              "manual": "Stop request",
+              "restart": "Stop before restart",
+              "interrupted": "Stop after interruption",
+              "arrival": "Stop at target",
+              "timeout": "Stop on timeout"
+            }
+          },
+          "attempted_at": {"name": "Attempted at (UTC)"},
+          "sent_at": {"name": "Sent at (UTC)"},
+          "preset": {"name": "Preset"},
+          "requested_height_cm": {"name": "Requested height (cm)"},
+          "target_height_cm": {"name": "Target height (cm)"},
+          "stop_target_cm": {"name": "Stop target (cm)"},
+          "transmission": {
+            "name": "Last transmission",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "unknown": "Transmission uncertain"}
+          },
+          "reason": {
+            "name": "Outcome",
+            "state": {
+              "arrived": "At target",
+              "stopped": "Stop processed",
+              "not_sent": "Not sent",
+              "replaced": "Replaced by a new request",
+              "cancelled": "Cancelled",
+              "physical_override": "Opposing motion detected",
+              "timeout": "Timed out",
+              "communication_failure": "Communication failed",
+              "unknown": "Transmission uncertain",
+              "disconnected": "Disconnected",
+              "sent": "Sent to Bluetooth"
+            }
+          },
+          "target_count": {"name": "Target transmissions"},
+          "last_target_sent_at": {"name": "Last target sent at (UTC)"},
+          "target_result": {
+            "name": "Target",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "target_attempted_at": {"name": "Target attempt (UTC)"},
+          "target_completed_at": {"name": "Target completion (UTC)"},
+          "stop_result": {
+            "name": "Stop",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "stop_attempted_at": {"name": "Stop attempt (UTC)"},
+          "stop_completed_at": {"name": "Stop completion (UTC)"},
+          "stop_target_result": {
+            "name": "Stop target",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "stop_target_attempted_at": {"name": "Stop target attempt (UTC)"},
+          "stop_target_completed_at": {"name": "Stop target completion (UTC)"},
+          "heartbeat_result": {
+            "name": "End signal",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "heartbeat_attempted_at": {"name": "End signal attempt (UTC)"},
+          "heartbeat_completed_at": {"name": "End signal completion (UTC)"},
+          "manual_stop_result": {
+            "name": "Stop request",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "manual_stop_attempted_at": {"name": "Stop request attempt (UTC)"},
+          "manual_stop_completed_at": {"name": "Stop request completion (UTC)"},
+          "manual_stop_target_result": {
+            "name": "Stop request · Stop target",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "manual_stop_target_attempted_at": {"name": "Stop request · Stop target attempt (UTC)"},
+          "manual_stop_target_completed_at": {"name": "Stop request · Stop target completion (UTC)"},
+          "manual_heartbeat_result": {
+            "name": "Stop request · End signal",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "manual_heartbeat_attempted_at": {"name": "Stop request · End signal attempt (UTC)"},
+          "manual_heartbeat_completed_at": {"name": "Stop request · End signal completion (UTC)"},
+          "restart_stop_result": {
+            "name": "Stop before restart",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "restart_stop_attempted_at": {"name": "Stop before restart attempt (UTC)"},
+          "restart_stop_completed_at": {"name": "Stop before restart completion (UTC)"},
+          "restart_stop_target_result": {
+            "name": "Stop before restart · Stop target",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "restart_stop_target_attempted_at": {"name": "Stop before restart · Stop target attempt (UTC)"},
+          "restart_stop_target_completed_at": {"name": "Stop before restart · Stop target completion (UTC)"},
+          "restart_heartbeat_result": {
+            "name": "Stop before restart · End signal",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "restart_heartbeat_attempted_at": {"name": "Stop before restart · End signal attempt (UTC)"},
+          "restart_heartbeat_completed_at": {"name": "Stop before restart · End signal completion (UTC)"},
+          "interrupted_stop_result": {
+            "name": "Stop after interruption",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "interrupted_stop_attempted_at": {"name": "Stop after interruption attempt (UTC)"},
+          "interrupted_stop_completed_at": {"name": "Stop after interruption completion (UTC)"},
+          "interrupted_stop_target_result": {
+            "name": "Stop after interruption · Stop target",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "interrupted_stop_target_attempted_at": {"name": "Stop after interruption · Stop target attempt (UTC)"},
+          "interrupted_stop_target_completed_at": {"name": "Stop after interruption · Stop target completion (UTC)"},
+          "interrupted_heartbeat_result": {
+            "name": "Stop after interruption · End signal",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "interrupted_heartbeat_attempted_at": {"name": "Stop after interruption · End signal attempt (UTC)"},
+          "interrupted_heartbeat_completed_at": {"name": "Stop after interruption · End signal completion (UTC)"},
+          "arrival_stop_result": {
+            "name": "Stop at target",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "arrival_stop_attempted_at": {"name": "Stop at target attempt (UTC)"},
+          "arrival_stop_completed_at": {"name": "Stop at target completion (UTC)"},
+          "arrival_stop_target_result": {
+            "name": "Stop at target · Stop target",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "arrival_stop_target_attempted_at": {"name": "Stop at target · Stop target attempt (UTC)"},
+          "arrival_stop_target_completed_at": {"name": "Stop at target · Stop target completion (UTC)"},
+          "arrival_heartbeat_result": {
+            "name": "Stop at target · End signal",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "arrival_heartbeat_attempted_at": {"name": "Stop at target · End signal attempt (UTC)"},
+          "arrival_heartbeat_completed_at": {"name": "Stop at target · End signal completion (UTC)"},
+          "timeout_stop_result": {
+            "name": "Stop on timeout",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "timeout_stop_attempted_at": {"name": "Stop on timeout attempt (UTC)"},
+          "timeout_stop_completed_at": {"name": "Stop on timeout completion (UTC)"},
+          "timeout_stop_target_result": {
+            "name": "Stop on timeout · Stop target",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "timeout_stop_target_attempted_at": {"name": "Stop on timeout · Stop target attempt (UTC)"},
+          "timeout_stop_target_completed_at": {"name": "Stop on timeout · Stop target completion (UTC)"},
+          "timeout_heartbeat_result": {
+            "name": "Stop on timeout · End signal",
+            "state": {"sent": "Sent", "not_attempted": "Not attempted", "failed": "Write failed", "cancelled": "Write cancelled"}
+          },
+          "timeout_heartbeat_attempted_at": {"name": "Stop on timeout · End signal attempt (UTC)"},
+          "timeout_heartbeat_completed_at": {"name": "Stop on timeout · End signal completion (UTC)"}
+        }
+      }
+    },
     "sensor": {
+      "current_error": {
+        "name": "Current error",
+        "state": {"no_error": "No error"},
+        "state_attributes": {
+          "meaning": {
+            "name": "Meaning",
+            "state": {
+              "position_unknown": "Position unknown",
+              "overload_up": "Overload while rising",
+              "overload_down": "Overload while lowering",
+              "internal_communication": "Internal communication conflict",
+              "anti_collision_channel_1": "Anti-collision triggered on channel 1",
+              "anti_collision_channel_2": "Anti-collision triggered on channel 2",
+              "anti_collision_channel_3": "Anti-collision triggered on channel 3",
+              "anti_collision_channel_4": "Anti-collision triggered on channel 4",
+              "unknown": "Meaning unknown"
+            }
+          },
+          "reception": {
+            "name": "Error notifications",
+            "state": {
+              "pending": "Preparing",
+              "receiving": "Receiving",
+              "unsupported": "Unsupported",
+              "failed": "Subscription failed"
+            }
+          },
+          "interpretation": {
+            "name": "Signal interpretation",
+            "state": {"unknown": "Unconfirmed", "unparsed": "Unparsed", "confirmed": "Confirmed"}
+          },
+          "dropped_events": {"name": "Startup events dropped"}
+        }
+      },
       "height": { "name": "Height" },
       "speed": { "name": "Speed" },
       "motor_direction": { "name": "Motor direction" },

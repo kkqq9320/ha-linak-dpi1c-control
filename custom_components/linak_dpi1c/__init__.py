@@ -27,6 +27,7 @@ async def async_setup_entry(hass, entry) -> bool:
         raise ConfigEntryNotReady("Timed out connecting to LINAK DPI1C desk") from err
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    client.observations.mark_ready()
     return True
 
 

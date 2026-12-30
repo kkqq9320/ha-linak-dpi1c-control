@@ -101,7 +101,8 @@ below.
 | Movement buttons | **Move up**, **Move down**, and **Move stop** |
 | Preset buttons | Move to **Preset 1–4**; save the current height to preset 1–4; delete preset 1–4 |
 | Configuration buttons | **Apply measured height** and **Disconnect** |
-| Sensors | Current **Height**, **Speed** (mm/s), **Motor direction**, and stored heights for presets 1–4 |
+| Sensors | Current **Height**, **Speed** (mm/s), **Motor direction**, stored heights for presets 1–4, and diagnostic **Current error** |
+| Events | **Last error**, **Unparsed signal**, **Suspected anti-collision reversal**, and **HA motion command** |
 | Switches | **Bluetooth connection**, **Key lock**, and **One-touch drive** |
 | Selects | **Keylock mode** and **Keylock timeout** (3, 6, or 10 seconds) |
 | Text | The controller's **Name**, using 1–12 printable ASCII characters |
@@ -118,6 +119,45 @@ until the desk reports that it stands still.
 The desk ignores a new target until it has stood still for a moment. A move
 requested right after **Move stop**, or a new target set during a movement,
 therefore starts about two seconds later.
+
+## Investigating a stop
+
+Open **Settings → Devices & services → LINAK DPI1C**, select the desk and
+look under **Diagnostics**. **Current error** is unavailable while disconnected.
+Check reception and interpretation separately. The panel may not support error
+notifications, or subscription may fail while control still works. No DPI1C
+signal format for an active or cleared error has been verified yet. An empty
+or unrecognized signal leaves the state unknown. **Last error** requires a
+confirmed code. An error found on connection gives the time HA read it, which
+may be later than the fault.
+
+- **Suspected anti-collision reversal** marks a quick change of direction
+  followed by a return of 3.5–4.5 cm to a stop. Manual movement can look
+  similar, and gaps in notifications can hide a reversal. A nearby HA command
+  does not establish the cause. Detection never stops or retries a move and
+  cannot replace the desk's safety systems.
+- **HA motion command** groups requests, Bluetooth writes and outcomes by
+  request ID. A successful write only means Bluetooth accepted the command.
+  Check the outcome for arrival or cancellation. HA may send a stop even
+  without sending a height target.
+
+In **Activity**, filter by the desk's event entities. The integration adds a
+summary for each confirmed error, suspected reversal and finished command,
+including any internal stops. Filters or an unavailable Activity service can
+hide summaries. Startup overflow, disconnects, restarts or recording failures
+can leave gaps. Missing records do not rule out a command.
+
+**History** may omit past attributes. For a detailed comparison, use the
+[history API](https://developers.home-assistant.io/docs/api/rest/#get-apihistoryperiodtimestamp)
+with the desk's entity IDs, time range and full attributes. Match the UTC
+observation times to height, speed and connection changes. Event states show
+publication times. HA can restore the last events across restarts.
+
+**Unparsed signal** can contain identifying data. HA stores 1–8 bytes as hexadecimal or
+only the length for larger signals.
+Anyone with access to history or backups may see it. The integration omits
+raw signals from its logs and Activity summaries. HA Core or Bluetooth debug
+logs may include attributes or traffic. Redact sensitive data before sharing.
 
 ## Key lock options
 
