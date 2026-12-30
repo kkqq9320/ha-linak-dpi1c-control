@@ -72,6 +72,7 @@ class ObservationsTest(unittest.TestCase):
                 desk.mark_ready()
                 for self.ms in (0, 999, 1000):
                     desk.error(signal, "notification")
+                    desk.error(signal, "read")
                 self.assertEqual(len(events), 2)
                 desk.error(b"clear", "notification")
                 desk.error(signal, "notification")
@@ -94,7 +95,6 @@ class ObservationsTest(unittest.TestCase):
         self.assertEqual(self.events[0].attributes["meaning"], "overload_up")
         self.utc += timedelta(minutes=1)
         desk.error(b"active", "notification")
-        desk.error(b"clear", "read")  # Stale initial read.
         desk.reset_motion()
         self.assertEqual(desk.current_error, "E02")
         for invalid in (b"", b"?", b"?" * 9):
@@ -120,6 +120,9 @@ class ObservationsTest(unittest.TestCase):
         )
         self.assertEqual(self.events[1].event_type, "reported")
         self.assertEqual(self.events[1].observed_at, self.utc)
+        desk.error(b"active", "read")
+        self.assertEqual(desk.current_error, "E02")
+        self.assertEqual(self.events[-1].event_type, "found_on_read")
         desk.reset_connection()
         self.assertEqual(desk.reception, "pending")
         self.assertEqual(desk.interpretation, "unknown")
@@ -128,7 +131,7 @@ class ObservationsTest(unittest.TestCase):
         desk.error(b"other", "read")
         self.assertIsNone(desk.current_error)
         self.assertEqual(self.events[-1].event_type, "found_on_read")
-        self.assertEqual(len(self.events), 5)
+        self.assertEqual(len(self.events), 6)
 
     def test_startup_is_ordered_bounded_and_isolated(self):
         desk, other = self.desk(), self.desk()
