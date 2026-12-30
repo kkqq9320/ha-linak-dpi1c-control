@@ -1250,9 +1250,7 @@ class LinakDpi1cClientRuntimeTest(unittest.IsolatedAsyncioTestCase):
             "^Failed to write BLE command$",
         ):
             await client._async_write_setup_target(
-                client_module.command_target_height(110.0, client.data.height_base_cm),
-                client._move_request_generation,
-                setup_interrupt,
+                110.0, client._move_request_generation, setup_interrupt
             )
 
         self.assertTrue(client._move_restart_required)
@@ -3753,6 +3751,73 @@ class TargetGapTest(_CommandTestCase):
                     result["timeout_heartbeat_result"],
                     "not_attempted" if part == self.STOP else "cancelled",
                 )
+
+    async def test_target_gap_restart_waiting_for_status_read(self):
+        client = self.client
+        for reason in ("physical_override", "arrived"):
+            with self.subTest(reason=reason):
+                self.reset_move()
+                await client.async_move_to_height(100)
+                client._status_callback(None, _status(2100, 1))
+                self.now += 200_000_000
+                await client._move_task
+
+                async def read(uuid):
+                    self.assertEqual(uuid, client_module.STATUS_CHAR_UUID)
+                    # Let setup reach the operation lock before the read returns.
+                    await self.yield_once(0)
+                    if reason == "physical_override":
+                        client._status_callback(None, _status(2123, 1))
+                    return _status(1000, 0)
+
+                self.ble.read_gatt_char = AsyncMock(side_effect=read)
+                client._next_move_at = 0  # The restart delay has elapsed.
+                async with asyncio.timeout(1):
+                    await asyncio.gather(
+                        client._async_resync_status(), client.async_move_to_height(70)
+                    )
+                    if client._move_task:
+                        await client._move_task
+
+                self.ble.read_gatt_char.assert_awaited_once()
+                tail = [self.STOP, self.END] if reason == "arrived" else []
+                self.assertEqual(self.wire(), [self.TARGET, self.STOP, self.END] + tail)
+                _, new = self.results("target_gap", reason)
+                self.assertEqual(new["target_count"], 0)
+                self.assertEqual(new["target_result"], "not_attempted")
+                if reason == "arrived":
+                    self.assertEqual(new["arrival_stop_result"], "sent")
+                    self.assertEqual(new["arrival_heartbeat_result"], "sent")
+                else:
+                    self.assertTrue(client.data.moving)
+                    self.assertEqual(new["transmission"], "not_attempted")
+
+    async def test_target_gap_first_target_rechecks_status_after_connect(self):
+        client = self.client
+        client._async_ble_device = AsyncMock(return_value=object())
+        self.ble.is_connected = False
+        replacement = _fake_ble_client()
+
+        async def notify(uuid, callback):
+            if uuid == client_module.STATUS_CHAR_UUID:
+                callback(None, _status(2123, 1))
+
+        replacement.start_notify.side_effect = notify
+        with patch.object(
+            client_module, "establish_connection", return_value=replacement
+        ) as connect:
+            await client.async_move_to_height(70)
+            replacement.is_connected = False
+            # An override already known at setup must not initiate a reconnect.
+            await client.async_move_to_height(70)
+            connect.assert_awaited_once()
+        self.assertTrue(
+            all(
+                call.args[0] == client_module.CONFIG_CHAR_UUID
+                for call in replacement.write_gatt_char.await_args_list
+            )
+        )
+        self.results("physical_override", "physical_override")
 
     async def test_target_gap_restart_after_stop(self):
         for status in ("previous", "during_stop", "fresh", "failed_stop", "failed_end"):

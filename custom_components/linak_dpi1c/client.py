@@ -348,9 +348,7 @@ class LinakDpi1cClient:
                     return
 
                 move = await self._async_write_setup_target(
-                    command_target_height(target, self.data.height_base_cm),
-                    request_generation,
-                    setup_interrupt,
+                    target, request_generation, setup_interrupt
                 )
                 if move is None:
                     return
@@ -671,12 +669,7 @@ class LinakDpi1cClient:
                     if self._move_request_generation != move.request_generation:
                         return
 
-                    completion_reason = self._move_completion_reason(target_cm)
-                    if completion_reason is not None:
-                        command.reason = completion_reason
-                        if completion_reason == "arrived":
-                            command.stop("arrival")
-                            await self._async_stop_on_connection(move, delay=0)
+                    if await self._async_finish_if_complete(move, target_cm):
                         return
 
                     now = monotonic()
@@ -742,6 +735,18 @@ class LinakDpi1cClient:
             return "physical_override"
 
         return None
+
+    async def _async_finish_if_complete(self, move: _Move, target_cm: float) -> bool:
+        """Check the latest status under the operation lock before a target write."""
+        reason = self._move_completion_reason(target_cm)
+        if reason is None:
+            return False
+        command = self._commands.current()
+        command.reason = reason
+        if reason == "arrived":
+            command.stop("arrival")
+            await self._async_stop_on_connection(move, delay=0)
+        return True
 
     async def _async_write_target(self, move: _Move, payload: bytes) -> bool:
         """Measure start to start, including time spent inside the previous BLE write."""
@@ -896,11 +901,12 @@ class LinakDpi1cClient:
 
     async def _async_write_setup_target(
         self,
-        payload: bytes,
+        target_cm: float,
         request_generation: int,
         setup_interrupt: asyncio.Event,
     ) -> _Move | None:
         """Write the first target only while its request is still current."""
+        payload = command_target_height(target_cm, self.data.height_base_cm)
         with self._commands.request("internal") as command:
             async with self._control(self._operation_lock):
                 if self._move_setup_is_stale(request_generation, setup_interrupt):
@@ -910,6 +916,10 @@ class LinakDpi1cClient:
                     return None
 
                 move = _Move(client, self._connection_generation, request_generation)
+                if await self._async_finish_if_complete(move, target_cm):
+                    self._move_restart_required = False
+                    return None
+
                 await self._async_write_target(move, payload)
                 if not self._move_setup_is_stale(request_generation, setup_interrupt):
                     return move
