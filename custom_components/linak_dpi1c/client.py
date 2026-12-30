@@ -5,7 +5,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
-from time import monotonic
+from time import monotonic, monotonic_ns
 from typing import Any
 
 from bleak import BleakClient
@@ -71,6 +71,7 @@ _LOGGER = logging.getLogger(__name__)
 ADDITIONAL_DISCOVERY_TIMEOUT = 15.0
 # Desk Connect repeats target writes about every 50 ms; longer gaps can make motion stutter.
 MOVE_COMMAND_INTERVAL = 0.05
+MOVE_TARGET_GAP_NS = 200_000_000
 MOVE_MAX_DURATION = 45.0
 # After a stop command the desk coasts for about 0.5 s before it stands still.
 MOVE_RESTART_DELAY = 2.0
@@ -113,6 +114,22 @@ class LinakDpi1cData:
     one_touch_enabled: bool | None = None
     settings: int = 0
     connected: bool = False
+
+
+@dataclass
+class _Move:
+    """Keep repeated targets on the session that accepted the first write."""
+
+    client: BleakClient
+    connection_generation: object | None
+    request_generation: int
+    last_target_ns: int | None = None
+
+    def expired(self, now_ns: int) -> bool:
+        return (
+            self.last_target_ns is not None
+            and now_ns - self.last_target_ns >= MOVE_TARGET_GAP_NS
+        )
 
 
 class LinakDpi1cClient:
@@ -333,18 +350,19 @@ class LinakDpi1cClient:
                         await self._write_arrival_stop()
                     return
 
-                if not await self._async_write_setup_target(
+                move = await self._async_write_setup_target(
                     command_target_height(target, self.data.height_base_cm),
                     request_generation,
                     setup_interrupt,
-                ):
+                )
+                if move is None:
                     return
 
                 self._move_restart_required = False
                 self.data.target_height_cm = round(target, 1)
                 self._publish()
                 self._move_task = self.hass.async_create_task(
-                    self._async_move_loop(target, MOVE_COMMAND_INTERVAL)
+                    self._async_move_loop(target, move)
                 )
                 self._commands.follow(self._move_task, command)
             finally:
@@ -611,65 +629,72 @@ class LinakDpi1cClient:
 
         return service_info.device
 
-    async def _async_move_loop(
-        self, target_cm: float, initial_delay: float = 0.0
-    ) -> None:
+    def _owns_move(self, move: _Move) -> bool:
+        return (
+            self._move_request_generation == move.request_generation
+            and self._client is move.client
+            and self._connection_generation is move.connection_generation
+            and move.client.is_connected
+        )
+
+    async def _async_move_loop(self, target_cm: float, move: _Move) -> None:
         with self._commands.request("internal") as command:
             command.target_height_cm = target_cm
-            await self._async_run_move(target_cm, initial_delay)
+            await self._async_run_move(target_cm, move)
 
-    async def _async_run_move(self, target_cm: float, initial_delay: float) -> None:
+    async def _async_run_move(self, target_cm: float, move: _Move) -> None:
         command = self._commands.current()
         try:
-            if initial_delay:
-                await asyncio.sleep(initial_delay)
+            await asyncio.sleep(MOVE_COMMAND_INTERVAL)
             started_at = monotonic()
             last_progress_at = started_at
             last_height = self.data.height_cm
             has_started = False
             while True:
-                completion_reason = self._move_completion_reason(target_cm)
-                if completion_reason is not None:
-                    command.reason = completion_reason
-                    if completion_reason == "arrived":
-                        await self._write_arrival_stop()
-                    break
+                async with self._control(self._operation_lock):
+                    if not self._owns_move(move):
+                        if self._move_request_generation == move.request_generation:
+                            command.reason = "disconnected"
+                        return
 
-                now = monotonic()
-                current_height = self.data.height_cm
-                if current_height is not None and (
-                    last_height is None
-                    or abs(current_height - last_height) >= MOVE_PROGRESS_THRESHOLD_CM
-                ):
-                    if last_height is not None:
-                        has_started = True
-                    last_height = current_height
-                    last_progress_at = now
+                    completion_reason = self._move_completion_reason(target_cm)
+                    if completion_reason is not None:
+                        command.reason = completion_reason
+                        if completion_reason == "arrived":
+                            command.stop("arrival")
+                            await self._async_stop_on_connection(move, delay=0)
+                        return
 
-                if now - started_at >= MOVE_MAX_DURATION:
-                    await self._async_abort_move(
-                        "Timed out while moving to %.1f cm",
-                        target_cm,
-                    )
-                    break
+                    now = monotonic()
+                    current_height = self.data.height_cm
+                    if current_height is not None and (
+                        last_height is None
+                        or abs(current_height - last_height) >= MOVE_PROGRESS_THRESHOLD_CM
+                    ):
+                        if last_height is not None:
+                            has_started = True
+                        last_height = current_height
+                        last_progress_at = now
 
-                if not has_started:
-                    if now - started_at >= MOVE_START_TIMEOUT:
-                        await self._async_abort_move(
-                            "Desk did not start moving toward %.1f cm",
-                            target_cm,
-                        )
-                        break
-                elif now - last_progress_at >= MOVE_STALL_TIMEOUT:
-                    await self._async_abort_move(
-                        "Desk made no height progress while moving to %.1f cm",
-                        target_cm,
-                    )
-                    break
+                    timeout = None
+                    if now - started_at >= MOVE_MAX_DURATION:
+                        timeout = "Timed out while moving to %.1f cm"
+                    elif not has_started and now - started_at >= MOVE_START_TIMEOUT:
+                        timeout = "Desk did not start moving toward %.1f cm"
+                    elif has_started and now - last_progress_at >= MOVE_STALL_TIMEOUT:
+                        timeout = "Desk made no height progress while moving to %.1f cm"
 
-                await self._write_move(
-                    command_target_height(target_cm, self.data.height_base_cm)
-                )
+                    if move.expired(monotonic_ns()):
+                        await self._async_expire_target(move)
+                        return
+                    if timeout:
+                        await self._async_abort_move(move, timeout, target_cm)
+                        return
+
+                    payload = command_target_height(target_cm, self.data.height_base_cm)
+                    if not await self._async_write_target(move, payload):
+                        await self._async_expire_target(move)
+                        return
                 await asyncio.sleep(MOVE_COMMAND_INTERVAL)
         except LinakDpi1cError as err:
             command.reason = "communication_failure"
@@ -709,19 +734,53 @@ class LinakDpi1cClient:
 
         return None
 
-    async def _async_abort_move(self, message: str, target_cm: float) -> None:
+    async def _async_write_target(self, move: _Move, payload: bytes) -> bool:
+        """Measure start to start, including time spent inside the previous BLE write."""
+        now_ns = monotonic_ns()
+        if move.expired(now_ns):
+            return False
+        move.last_target_ns = now_ns
+        await self._write_with_client(move.client, MOVE_CHAR_UUID, payload)
+        return True
+
+    async def _async_stop_on_connection(self, move: _Move, delay: float) -> None:
+        """The caller holds the operation lock. Never reconnect for an old move."""
+        if not self._owns_move(move):
+            return
+        await self._write_with_client(move.client, CTRL_CHAR_UUID, command_stop())
+        if delay:
+            await asyncio.sleep(delay)
+        if self._owns_move(move):
+            await self._write_with_client(move.client, MOVE_CHAR_UUID, command_heartbeat())
+
+    async def _async_expire_target(self, move: _Move) -> None:
+        command = self._commands.current()
+        command.reason = "target_gap"
+        command.stop("timeout")
+        try:
+            await self._async_stop_on_connection(move, delay=0.1)
+        except (LinakDpi1cError, TimeoutError):
+            _LOGGER.error("Failed to finish the delayed LINAK DPI1C movement")
+        if not self._owns_move(move):
+            return
+        if self.data.moving:
+            self._next_move_at = self.hass.loop.time() + MOVE_RESTART_DELAY
+        elif self.data.height_cm is not None:
+            self.data.target_height_cm = round(self.data.height_cm, 1)
+            self._publish()
+
+    async def _async_abort_move(self, move: _Move, message: str, target_cm: float) -> None:
         """Stop a movement that exceeded a safety limit."""
-        with self._commands.request("internal") as command:
-            command.reason = "timeout"
-            command.stop("timeout")
-            _LOGGER.warning(message, target_cm)
-            try:
-                await self._write_ctrl(command_stop())
-                await asyncio.sleep(0.1)
-                await self._write_move(command_heartbeat())
-            except LinakDpi1cError as err:
-                _LOGGER.error("LINAK DPI1C movement failed: %s", err)
-                return
+        command = self._commands.current()
+        command.reason = "timeout"
+        command.stop("timeout")
+        _LOGGER.warning(message, target_cm)
+        try:
+            await self._async_stop_on_connection(move, delay=0.1)
+        except LinakDpi1cError as err:
+            _LOGGER.error("LINAK DPI1C movement failed: %s", err)
+            return
+        if self._owns_move(move):
             self._set_stopped()
             if self.data.height_cm is not None:
                 self.data.target_height_cm = round(self.data.height_cm, 1)
@@ -821,19 +880,20 @@ class LinakDpi1cClient:
         payload: bytes,
         request_generation: int,
         setup_interrupt: asyncio.Event,
-    ) -> bool:
+    ) -> _Move | None:
         """Write the first target only while its request is still current."""
         with self._commands.request("internal") as command:
             async with self._control(self._operation_lock):
                 if self._move_setup_is_stale(request_generation, setup_interrupt):
-                    return False
+                    return None
                 client = await self._async_client()
                 if self._move_setup_is_stale(request_generation, setup_interrupt):
-                    return False
+                    return None
 
-                await self._write_with_client(client, MOVE_CHAR_UUID, payload)
+                move = _Move(client, self._connection_generation, request_generation)
+                await self._async_write_target(move, payload)
                 if not self._move_setup_is_stale(request_generation, setup_interrupt):
-                    return True
+                    return move
 
                 self._move_restart_required = True
                 self._move_restart_handshake_required = True
@@ -843,7 +903,7 @@ class LinakDpi1cClient:
                 await self._write_with_client(client, MOVE_CHAR_UUID, command_heartbeat())
                 self._move_restart_handshake_required = False
                 self._set_stopped()
-                return False
+                return None
 
     def _remaining_move_restart_delay(self) -> float:
         """Return how long the controller still ignores a new target."""

@@ -201,7 +201,7 @@ class CommandTracker:
         task.add_done_callback(self._done)
 
     def cancelling(self, task: asyncio.Task, reason: str) -> None:
-        if command := self._moves.get(task):
+        if (command := self._moves.get(task)) and command.reason != "target_gap":
             command.reason = reason
 
     def _done(self, task: asyncio.Task) -> None:

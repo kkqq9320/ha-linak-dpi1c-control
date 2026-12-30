@@ -292,6 +292,53 @@ class DiagnosticTest(unittest.IsolatedAsyncioTestCase):
         for phrase in ("target not sent", "stop", "replaced"):
             self.assertIn(phrase, message)
 
+    async def test_target_gap_activity_and_restore(self):
+        entity = (await self.entities(self.obs))["ha_motion_command"]
+        await entity.async_added_to_hass()
+        self.obs.mark_ready()
+        tracker = CommandTracker(self.obs)
+        for language, target, gap, failure in (
+            ("ko", "목표 전송", "전송 지연으로 반복 중단", "정지 쓰기 실패"),
+            (
+                "en",
+                "Target sent",
+                "Target repetition ended after a delay",
+                "Stop on timeout write failed",
+            ),
+        ):
+            with self.subTest(language=language):
+                self.hass.config.language = language
+                with tracker.request("height", requested_height_cm=100) as move:
+                    move.target_height_cm = 100
+                    with tracker.write("target"):
+                        pass
+                    move.reason = "target_gap"
+                    move.stop("timeout")
+                    with self.assertRaises(TimeoutError), tracker.write("stop"):
+                        raise TimeoutError("DEADBEEF")
+                await asyncio.gather(*self.tasks)
+                stage, attrs = entity.latest
+                self.assertEqual(stage, "finished")
+                self.assertEqual(attrs["reason"], "target_gap")
+                self.assertEqual(attrs["transmission"], "unknown")
+                self.assertEqual(attrs["timeout_heartbeat_result"], "not_attempted")
+                entity.restored = SimpleNamespace(
+                    last_event_type=stage, last_event_attributes=attrs
+                )
+                self.assertIs(await entity.async_get_last_event_data(), entity.restored)
+                message = self.service.await_args.args[2]["message"]
+                for text in (target, gap, failure):
+                    self.assertIn(text, message)
+                for secret in (
+                    "DEADBEEF",
+                    "private",
+                    attrs["request_id"],
+                    "target_gap",
+                ):
+                    self.assertNotIn(secret, message)
+                self.assertEqual(self.service.await_count, 1)
+                self.service.reset_mock()
+
     async def test_stop_and_interrupted_writes(self):
         entity = (await self.entities(self.obs))["ha_motion_command"]
         await entity.async_added_to_hass()
