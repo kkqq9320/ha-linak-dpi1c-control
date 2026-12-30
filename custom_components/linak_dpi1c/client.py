@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from time import monotonic
 from typing import Any
@@ -26,6 +26,7 @@ from .bluetooth_helpers import (
     bluetooth_address_matches,
     linak_connection_options,
 )
+from .commands import CommandTracker
 from .const import MODEL
 from .error_feed import ErrorFeed
 from .observations import DeskObservations
@@ -129,6 +130,8 @@ class LinakDpi1cClient:
         self._connection_lost_callback: Callable[[], None] | None = None
         self._client: BleakClient | None = None
         self.observations = DeskObservations()
+        self._commands = CommandTracker(self.observations)
+        self.observations.overlap = self._commands.overlap
         self._error_feed: ErrorFeed | None = None
         self._connection_generation: object | None = None
         self._controls_in_progress = 0
@@ -195,6 +198,7 @@ class LinakDpi1cClient:
         if self._error_feed is not None:
             self._error_feed.close()
             self._error_feed = None
+        self._commands.disconnected()
         self.observations.reset_connection()
 
     async def async_disconnect(self) -> None:
@@ -202,7 +206,7 @@ class LinakDpi1cClient:
         async with self._control(self._movement_lock):
             self._move_restart_required = False
             self._move_restart_handshake_required = False
-            await self._async_cancel_move_task()
+            await self._async_cancel_move_task("disconnected")
             async with self._control(self._operation_lock):
                 async with self._connection_lock:
                     await self._async_disconnect_client()
@@ -214,7 +218,7 @@ class LinakDpi1cClient:
         async with self._control(self._movement_lock):
             self._move_restart_required = False
             self._move_restart_handshake_required = False
-            await self._async_cancel_move_task()
+            await self._async_cancel_move_task("disconnected")
             async with self._control(self._operation_lock):
                 self._released = True
                 async with self._connection_lock:
@@ -272,13 +276,16 @@ class LinakDpi1cClient:
             self._refresh_read_limit = None
 
     async def async_move_to_height(self, height_cm: float) -> None:
-        await self._async_move_to_resolved_height(lambda: height_cm)
+        with self._commands.request("height", requested_height_cm=height_cm):
+            await self._async_move_to_resolved_height(lambda: height_cm)
 
     async def _async_move_to_resolved_height(
         self,
         target_height_fn: Callable[[], float],
     ) -> None:
         """Move using a target resolved after movement-state serialization."""
+        command = self._commands.current()
+        command.reason = "replaced"
         self._move_request_generation += 1
         request_generation = self._move_request_generation
         self._interrupt_move_setup()
@@ -290,16 +297,18 @@ class LinakDpi1cClient:
             self._move_setup_interrupt = setup_interrupt
             try:
                 target = self._clamp_target_height(target_height_fn())
+                command.target_height_cm = target
                 if self._is_move_task_active() and self.connected:
                     self._move_restart_handshake_required = True
                     # The task can outlast the move by one command interval.
                     if not self._has_arrived():
                         self._move_restart_required = True
-                await self._async_cancel_move_task()
+                await self._async_cancel_move_task("replaced")
                 if self._move_setup_is_stale(request_generation, setup_interrupt):
                     return
 
                 if self._move_restart_handshake_required:
+                    command.stop("restart")
                     await self._write_ctrl(command_stop())
                     await asyncio.sleep(0.1)
                     await self._write_move(command_heartbeat())
@@ -318,6 +327,7 @@ class LinakDpi1cClient:
 
                 completion_reason = self._move_completion_reason(target)
                 if completion_reason is not None:
+                    command.reason = completion_reason
                     self._move_restart_required = False
                     if completion_reason == "arrived":
                         await self._write_arrival_stop()
@@ -336,21 +346,30 @@ class LinakDpi1cClient:
                 self._move_task = self.hass.async_create_task(
                     self._async_move_loop(target, MOVE_COMMAND_INTERVAL)
                 )
+                self._commands.follow(self._move_task, command)
             finally:
                 if self._move_setup_interrupt is setup_interrupt:
                     self._move_setup_interrupt = None
 
     async def async_move_up(self) -> None:
-        await self._async_move_to_resolved_height(
-            lambda: target_max_height_cm(self.data.height_base_cm)
-        )
+        with self._commands.request("up"):
+            await self._async_move_to_resolved_height(
+                lambda: target_max_height_cm(self.data.height_base_cm)
+            )
 
     async def async_move_down(self) -> None:
-        await self._async_move_to_resolved_height(
-            lambda: target_min_height_cm(self.data.height_base_cm)
-        )
+        with self._commands.request("down"):
+            await self._async_move_to_resolved_height(
+                lambda: target_min_height_cm(self.data.height_base_cm)
+            )
 
     async def async_stop(self) -> None:
+        with self._commands.request("stop") as command:
+            command.stop("manual")
+            await self._async_stop()
+            command.reason = "stopped"
+
+    async def _async_stop(self) -> None:
         self._invalidate_move_requests()
         self._stops_in_progress += 1
         try:
@@ -393,16 +412,17 @@ class LinakDpi1cClient:
             self._publish()
 
     async def async_move_to_preset(self, slot: int) -> None:
-        if self.data.preset_raw_heights[slot] is None:
-            raise LinakDpi1cError(f"Preset {slot + 1} is not loaded")
-
-        def resolve_target() -> float:
-            raw_height = self.data.preset_raw_heights[slot]
-            if raw_height is None:
+        with self._commands.request("preset", preset=slot + 1):
+            if self.data.preset_raw_heights[slot] is None:
                 raise LinakDpi1cError(f"Preset {slot + 1} is not loaded")
-            return raw_to_cm(raw_height, self.data.height_base_cm)
 
-        await self._async_move_to_resolved_height(resolve_target)
+            def resolve_target() -> float:
+                raw_height = self.data.preset_raw_heights[slot]
+                if raw_height is None:
+                    raise LinakDpi1cError(f"Preset {slot + 1} is not loaded")
+                return raw_to_cm(raw_height, self.data.height_base_cm)
+
+            await self._async_move_to_resolved_height(resolve_target)
 
     async def async_set_measured_height(self, height_cm: float) -> None:
         """Store the measured current desk height without applying it."""
@@ -549,6 +569,7 @@ class LinakDpi1cClient:
             except asyncio.CancelledError:
                 await self._async_disconnect_client()
                 raise
+            self._commands.connected()
             self.data.connected = True
             if not refreshing:
                 # Command reconnects have no separate mandatory status read.
@@ -593,6 +614,12 @@ class LinakDpi1cClient:
     async def _async_move_loop(
         self, target_cm: float, initial_delay: float = 0.0
     ) -> None:
+        with self._commands.request("internal") as command:
+            command.target_height_cm = target_cm
+            await self._async_run_move(target_cm, initial_delay)
+
+    async def _async_run_move(self, target_cm: float, initial_delay: float) -> None:
+        command = self._commands.current()
         try:
             if initial_delay:
                 await asyncio.sleep(initial_delay)
@@ -603,6 +630,7 @@ class LinakDpi1cClient:
             while True:
                 completion_reason = self._move_completion_reason(target_cm)
                 if completion_reason is not None:
+                    command.reason = completion_reason
                     if completion_reason == "arrived":
                         await self._write_arrival_stop()
                     break
@@ -644,6 +672,7 @@ class LinakDpi1cClient:
                 )
                 await asyncio.sleep(MOVE_COMMAND_INTERVAL)
         except LinakDpi1cError as err:
+            command.reason = "communication_failure"
             _LOGGER.error("LINAK DPI1C movement failed: %s", err)
             self._set_stopped()
             if self.data.height_cm is not None:
@@ -682,22 +711,28 @@ class LinakDpi1cClient:
 
     async def _async_abort_move(self, message: str, target_cm: float) -> None:
         """Stop a movement that exceeded a safety limit."""
-        _LOGGER.warning(message, target_cm)
-        try:
-            await self._write_ctrl(command_stop())
-            await asyncio.sleep(0.1)
-            await self._write_move(command_heartbeat())
-        except LinakDpi1cError as err:
-            _LOGGER.error("LINAK DPI1C movement failed: %s", err)
-            return
-        self._set_stopped()
-        if self.data.height_cm is not None:
-            self.data.target_height_cm = round(self.data.height_cm, 1)
-        self._publish()
+        with self._commands.request("internal") as command:
+            command.reason = "timeout"
+            command.stop("timeout")
+            _LOGGER.warning(message, target_cm)
+            try:
+                await self._write_ctrl(command_stop())
+                await asyncio.sleep(0.1)
+                await self._write_move(command_heartbeat())
+            except LinakDpi1cError as err:
+                _LOGGER.error("LINAK DPI1C movement failed: %s", err)
+                return
+            self._set_stopped()
+            if self.data.height_cm is not None:
+                self.data.target_height_cm = round(self.data.height_cm, 1)
+            self._publish()
 
     async def _write_arrival_stop(self) -> None:
-        await self._write_ctrl(command_stop())
-        await self._write_move(command_heartbeat())
+        with self._commands.request("internal") as command:
+            command.reason = "arrived"
+            command.stop("arrival")
+            await self._write_ctrl(command_stop())
+            await self._write_move(command_heartbeat())
 
     def _set_stopped(self) -> None:
         self.data.speed = 0.0
@@ -716,7 +751,9 @@ class LinakDpi1cClient:
         target = physical_stop_target_height(
             self.data.height_cm, self.data.speed, self.data.height_base_cm
         )
-        await self._write_move(command_target_height(target, self.data.height_base_cm))
+        with self._commands.request("internal") as command:
+            command.stop_target_cm = target
+            await self._write_move(command_target_height(target, self.data.height_base_cm))
 
     async def _write_ctrl(self, payload: bytes) -> None:
         await self._write(CTRL_CHAR_UUID, payload)
@@ -742,8 +779,17 @@ class LinakDpi1cClient:
         self, client: BleakClient, characteristic: str, payload: bytes
     ) -> None:
         """Write a command using a client while the operation lock is held."""
+        if characteristic == CTRL_CHAR_UUID:
+            write = self._commands.write("stop")
+        elif characteristic == MOVE_CHAR_UUID:
+            write = self._commands.write(
+                "heartbeat" if payload == command_heartbeat() else "target"
+            )
+        else:
+            write = nullcontext()
         try:
-            await client.write_gatt_char(characteristic, payload, response=False)
+            with write:
+                await client.write_gatt_char(characteristic, payload, response=False)
         except BleakError:
             raise LinakDpi1cError("Failed to write BLE command") from None
 
@@ -761,9 +807,9 @@ class LinakDpi1cClient:
         self.data.connected = False
         self._publish()
 
-    async def _async_cancel_move_task(self) -> None:
+    async def _async_cancel_move_task(self, reason: str = "cancelled") -> None:
         move_task = self._move_task
-        self._cancel_move_task()
+        self._cancel_move_task(reason)
         if move_task and move_task is not asyncio.current_task():
             try:
                 await move_task
@@ -777,25 +823,27 @@ class LinakDpi1cClient:
         setup_interrupt: asyncio.Event,
     ) -> bool:
         """Write the first target only while its request is still current."""
-        async with self._control(self._operation_lock):
-            if self._move_setup_is_stale(request_generation, setup_interrupt):
-                return False
-            client = await self._async_client()
-            if self._move_setup_is_stale(request_generation, setup_interrupt):
-                return False
+        with self._commands.request("internal") as command:
+            async with self._control(self._operation_lock):
+                if self._move_setup_is_stale(request_generation, setup_interrupt):
+                    return False
+                client = await self._async_client()
+                if self._move_setup_is_stale(request_generation, setup_interrupt):
+                    return False
 
-            await self._write_with_client(client, MOVE_CHAR_UUID, payload)
-            if not self._move_setup_is_stale(request_generation, setup_interrupt):
-                return True
+                await self._write_with_client(client, MOVE_CHAR_UUID, payload)
+                if not self._move_setup_is_stale(request_generation, setup_interrupt):
+                    return True
 
-            self._move_restart_required = True
-            self._move_restart_handshake_required = True
-            await self._write_with_client(client, CTRL_CHAR_UUID, command_stop())
-            await asyncio.sleep(0.1)
-            await self._write_with_client(client, MOVE_CHAR_UUID, command_heartbeat())
-            self._move_restart_handshake_required = False
-            self._set_stopped()
-            return False
+                self._move_restart_required = True
+                self._move_restart_handshake_required = True
+                command.stop("interrupted")
+                await self._write_with_client(client, CTRL_CHAR_UUID, command_stop())
+                await asyncio.sleep(0.1)
+                await self._write_with_client(client, MOVE_CHAR_UUID, command_heartbeat())
+                self._move_restart_handshake_required = False
+                self._set_stopped()
+                return False
 
     def _remaining_move_restart_delay(self) -> float:
         """Return how long the controller still ignores a new target."""
@@ -842,8 +890,9 @@ class LinakDpi1cClient:
             or setup_interrupt.is_set()
         )
 
-    def _cancel_move_task(self) -> None:
+    def _cancel_move_task(self, reason: str = "cancelled") -> None:
         if self._move_task and not self._move_task.done():
+            self._commands.cancelling(self._move_task, reason)
             self._move_task.cancel()
         self._move_task = None
 
@@ -898,7 +947,7 @@ class LinakDpi1cClient:
         ):
             self._connection_lost_callback()
         self.data.connected = False
-        self._cancel_move_task()
+        self._cancel_move_task("disconnected")
         self._cancel_status_resync()
         self._publish()
 
@@ -985,7 +1034,7 @@ class LinakDpi1cClient:
                 self.data.target_height_cm,
                 status.height_cm,
             )
-            self._cancel_move_task()
+            self._cancel_move_task("physical_override")
             self.data.target_height_cm = round(status.height_cm, 1)
         if not status.moving and not self._is_move_task_active():
             self.data.target_height_cm = round(status.height_cm, 1)
